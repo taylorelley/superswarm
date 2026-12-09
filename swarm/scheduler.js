@@ -9,14 +9,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { globsOverlap } from '../core/ownership.js';
 import { criticalPathLengths } from './plan.js';
+import { flatRunPlan, epicChainLengths } from './run-plan.js';
 import { newId } from './ids.js';
 import { runBranch, epicBranch } from './exchange.js';
 import {
-  AGENT_FOR,
   WRITE_KINDS,
   UNMERGED_WORK,
+  EPIC_WEIGHT,
   emit,
-  insertJob,
   setTask,
   setRun,
   getTask,
@@ -26,6 +26,10 @@ import {
   escalateTask,
   escalateEpic,
   checkRunStall,
+  checkBudget,
+  budgetUse,
+  insertTasks,
+  startEpic,
 } from './records.js';
 
 export const LOCAL_NODE_ID = 'local';
@@ -64,77 +68,100 @@ export const createScheduler = ({
   affinityMs = 60_000,
   applyResult = () => {},
 }) => {
-  /** @param {{ runId?: string, planPath: string, plan: import('./plan.js').Plan, baseSha: string }} o */
-  const createRun = ({ planPath, plan, baseSha, runId = newRunId(planPath) }) =>
+  /**
+   * Create a run. Give `runPlan` (with `epicPlans` for epics whose task plan
+   * is already written) for a run of epics, or `plan` for a flat plan, which
+   * runs as one epic. `runSha` is the run branch's first commit: `baseSha`,
+   * or the commit that adds the contracts.
+   * @param {{
+   *   runId?: string, planPath: string, baseSha: string, runSha?: string, baseRef?: string | null,
+   *   plan?: import('./plan.js').Plan,
+   *   runPlan?: import('./run-plan.js').RunPlan,
+   *   epicPlans?: Record<string, import('./plan.js').Plan>,
+   *   budget?: { usd?: number | null, tokens?: number | null },
+   *   options?: { adjudicate?: boolean, maxAdjudications?: number },
+   * }} o
+   */
+  const createRun = ({
+    planPath,
+    baseSha,
+    runSha = baseSha,
+    baseRef = null,
+    plan,
+    runPlan = plan ? flatRunPlan(plan) : undefined,
+    epicPlans = plan ? { main: plan } : {},
+    budget = {},
+    options = {},
+    runId = newRunId(planPath),
+  }) =>
     store.tx(() => {
+      if (!runPlan) throw new Error('createRun needs a plan or a run plan');
       const at = now();
       store.run(
-        `INSERT INTO runs (id, plan_path, base_sha, run_branch, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'EXECUTING', ?, ?)`,
+        `INSERT INTO runs (id, plan_path, base_sha, base_ref, run_branch, status, budget_json, options_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'EXECUTING', ?, ?, ?, ?)`,
         runId,
         planPath,
         baseSha,
+        baseRef,
         runBranch(runId),
+        JSON.stringify({ usd: budget.usd ?? null, tokens: budget.tokens ?? null }),
+        JSON.stringify(options),
         at,
         at,
       );
-      const epicId = newId('epic');
-      store.run(
-        `INSERT INTO epics (id, run_id, slug, title, branch, fork_sha, tip_sha, status, updated_at)
-         VALUES (?, ?, 'main', ?, ?, ?, ?, 'EXECUTING', ?)`,
-        epicId,
-        runId,
-        plan.title,
-        epicBranch(runId, 'main'),
-        baseSha,
-        baseSha,
-        at,
-      );
-      const lengths = criticalPathLengths(plan.tasks);
-      /** @type {Map<number, string>} */
-      const ids = new Map();
-      for (const t of plan.tasks) {
-        const id = newId('task');
-        ids.set(t.n, id);
+      for (const c of runPlan.contracts)
+        store.run('INSERT INTO contracts (run_id, glob) VALUES (?, ?)', runId, c.path);
+      const chain = epicChainLengths(runPlan.epics);
+      /** @type {Map<string, string>} */
+      const epicIds = new Map();
+      let taskCount = 0;
+      for (const e of runPlan.epics) {
+        const epicId = newId('epic');
+        epicIds.set(e.slug, epicId);
+        const weight = chain.get(e.slug) ?? 1;
         store.run(
-          `INSERT INTO tasks (id, run_id, epic_id, n, title, brief, write_globs, read_globs, verify_cmd, priority, status, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          id,
-          runId,
+          `INSERT INTO epics (id, run_id, slug, title, branch, fork_sha, tip_sha, status, goal, write_globs,
+             verify_cmd, plan_path, priority, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'BLOCKED', ?, ?, ?, ?, ?, ?)`,
           epicId,
-          t.n,
-          t.title,
-          t.brief,
-          JSON.stringify(t.writeGlobs),
-          JSON.stringify(t.readGlobs),
-          t.verify,
-          lengths.get(t.n) ?? 1,
-          t.deps.length ? 'BLOCKED' : 'READY',
+          runId,
+          e.slug,
+          e.title,
+          epicBranch(runId, e.slug),
+          runSha,
+          runSha,
+          e.goal,
+          JSON.stringify(e.writeGlobs),
+          e.verify,
+          e.planPath,
+          weight,
           at,
         );
+        const tasks = epicPlans[e.slug]?.tasks;
+        if (tasks?.length) {
+          insertTasks(store, at, {
+            runId,
+            epicId,
+            tasks,
+            basePriority: (weight - 1) * EPIC_WEIGHT,
+            lengths: criticalPathLengths(tasks),
+          });
+          taskCount += tasks.length;
+        }
       }
-      for (const t of plan.tasks) {
-        for (const d of t.deps)
-          store.run('INSERT INTO task_deps VALUES (?, ?)', ids.get(t.n), ids.get(d));
+      for (const e of runPlan.epics) {
+        for (const d of e.deps)
+          store.run('INSERT INTO epic_deps VALUES (?, ?)', epicIds.get(e.slug), epicIds.get(d));
       }
-      for (const t of plan.tasks.filter((x) => !x.deps.length)) {
-        insertJob(store, at, {
-          runId,
-          epicId,
-          taskId: ids.get(t.n),
-          kind: 'IMPLEMENT',
-          agent: AGENT_FOR.IMPLEMENT,
-          priority: lengths.get(t.n) ?? 1,
-          input: {
-            n: t.n,
-            title: t.title,
-            brief: t.brief,
-            writeGlobs: t.writeGlobs,
-            verify: t.verify,
-          },
-        });
+      emit(store, at, runId, 'RUN', runId, 'CREATED', {
+        planPath,
+        epics: runPlan.epics.length,
+        tasks: taskCount,
+      });
+      for (const e of runPlan.epics.filter((x) => !x.deps.length)) {
+        startEpic(store, at, /** @type {string} */ (epicIds.get(e.slug)), runSha);
       }
-      emit(store, at, runId, 'RUN', runId, 'CREATED', { planPath, tasks: plan.tasks.length });
       return runId;
     });
 
@@ -267,7 +294,7 @@ export const createScheduler = ({
       );
       emit(store, at, job.run_id, 'JOB', job.id, 'FAILED', { reason });
       const why = `infrastructure: ${reason} (${retries} attempts)`;
-      if (job.task_id) escalateTask(store, at, job.task_id, why);
+      if (job.task_id) escalateTask(store, at, job.task_id, why, { adjudicate: false });
       else if (job.epic_id) escalateEpic(store, at, job.epic_id, why);
       return;
     }
@@ -317,6 +344,7 @@ export const createScheduler = ({
       }
       emit(store, at, job.run_id, 'JOB', jobId, 'DONE', { outcome: result.outcome });
       applyResult({ store, at, job: { ...job, status: 'DONE' }, result });
+      if (usage) checkBudget(store, at, job.run_id);
     });
 
   /** A node could not run the job (runner crash, setup failure): retry elsewhere or escalate. */
@@ -399,10 +427,34 @@ export const createScheduler = ({
       return true;
     });
 
-  const resumeRun = (/** @type {string} */ runId) =>
+  /**
+   * Resume a paused run, first adding `addUsd`/`addTokens` to its budget.
+   * Refuses while the run is still over budget.
+   * @param {string} runId @param {{ addUsd?: number, addTokens?: number }} [raise]
+   */
+  const resumeRun = (runId, { addUsd = 0, addTokens = 0 } = {}) =>
     store.tx(() => {
       const at = now();
-      if (getRun(store, runId)?.status !== 'PAUSED') return false;
+      const run = getRun(store, runId);
+      if (!run) return false;
+      if (addUsd || addTokens) {
+        const budget = JSON.parse(run.budget_json);
+        if (addUsd) budget.usd = (budget.usd ?? run.spent_micros / 1e6) + addUsd;
+        if (addTokens) budget.tokens = (budget.tokens ?? run.spent_tokens) + addTokens;
+        setRun(store, at, runId, { budget_json: JSON.stringify(budget) });
+        emit(store, at, runId, 'RUN', runId, 'BUDGET_RAISED', { budget });
+      }
+      const used = budgetUse(getRun(store, runId));
+      if (used && used.fraction < 0.8) setRun(store, at, runId, { budget_warned: 0 });
+      if (run.status !== 'PAUSED') return false;
+      if (used && used.fraction >= 1) {
+        throw Object.assign(
+          new Error(
+            `run ${runId} is over budget (${used.label}); resume with --budget-usd +N or --budget-tokens +N`,
+          ),
+          { status: 409 },
+        );
+      }
       setRun(store, at, runId, { status: 'EXECUTING', reason: null });
       emit(store, at, runId, 'RUN', runId, 'RESUMED');
       checkRunStall(store, at, runId);
@@ -439,19 +491,34 @@ export const createScheduler = ({
   const status = () =>
     store
       .all(
-        `SELECT id, plan_path, status, reason, run_branch, spent_micros, spent_tokens, created_at, updated_at
+        `SELECT id, plan_path, status, reason, run_branch, base_ref, budget_json, spent_micros, spent_tokens,
+           created_at, updated_at
          FROM runs ORDER BY created_at DESC LIMIT 10`,
       )
       .map((run) => ({
         ...run,
+        budget: JSON.parse(run.budget_json),
         tasks: store.all(
-          'SELECT id, n, title, status, reason, fix_round FROM tasks WHERE run_id = ? ORDER BY n',
+          `SELECT t.id, t.n, t.title, t.status, t.reason, t.fix_round, e.slug AS epic
+           FROM tasks t JOIN epics e ON e.id = t.epic_id WHERE t.run_id = ? ORDER BY e.priority DESC, e.slug, t.n`,
           run.id,
         ),
-        epics: store.all('SELECT id, slug, status, reason FROM epics WHERE run_id = ?', run.id),
+        epics: store.all(
+          `SELECT e.id, e.slug, e.title, e.status, e.reason,
+             (SELECT COUNT(*) FROM tasks t WHERE t.epic_id = e.id AND t.status = 'MERGED') AS merged,
+             (SELECT COUNT(*) FROM tasks t WHERE t.epic_id = e.id AND t.status != 'CANCELLED') AS total
+           FROM epics e WHERE e.run_id = ? ORDER BY e.priority DESC, e.slug`,
+          run.id,
+        ),
+        rulings: store
+          .all(
+            "SELECT entity, entity_id, payload, at FROM events WHERE run_id = ? AND type = 'RULING' ORDER BY seq",
+            run.id,
+          )
+          .map((e) => ({ ...e, payload: JSON.parse(e.payload) })),
         leased: store.all(
-          `SELECT j.id, j.kind, j.lease_node, j.lease_epoch, j.updated_at, t.n
-           FROM jobs j LEFT JOIN tasks t ON t.id = j.task_id
+          `SELECT j.id, j.kind, j.lease_node, j.lease_epoch, j.updated_at, t.n, e.slug AS epic
+           FROM jobs j LEFT JOIN tasks t ON t.id = j.task_id LEFT JOIN epics e ON e.id = j.epic_id
            WHERE j.run_id = ? AND j.status = 'LEASED' ORDER BY j.updated_at`,
           run.id,
         ),
