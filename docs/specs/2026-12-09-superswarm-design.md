@@ -1,10 +1,10 @@
 # Superswarm — Design Spec (revision 1)
 
-**Status:** Draft for review. This revises the concept design
+**Status:** Accepted 2026-12-09, with the decisions in §16. This revises the concept design
 ("@taylorelley/superagent-swarm — Architecture & Design Specification",
 called **v0** below). Section 1 lists what v0 gets wrong and what replaces
-it. Sections 2 to 15 are the revised design. Section 16 lists the decisions
-that still need the owner's call.
+it. Sections 2 to 15 are the revised design. Section 16 records the owner's
+decisions on the open questions.
 
 **Grounding:** this revision was checked against `taylorelley/superagent` at
 `2026.12.1`: `AGENTS.md`, `docs/superagent.md`, `docs/claude-code.md`,
@@ -135,8 +135,8 @@ flowchart LR
 ```text
  Coordinator host
  ┌───────────────────────────────────────────────────────────────────┐
- │  OpenCode / Claude Code session  (orchestrator = superagent)      │
- │     │ MCP tools + slash commands + panel (thin client)            │
+ │  OpenCode session  (orchestrator = superagent)                    │
+ │     │ plugin tools + slash commands + panel (thin client)         │
  │     ▼                                                             │
  │  superswarm broker  (own process, detached, idle-exits)           │
  │   ├─ scheduler (single writer)      ├─ blackboard  .swarm/swarm.db │
@@ -555,18 +555,19 @@ superswarm/                  (fork of superagent; upstream remote kept)
   build step, like superagent. **Runtime:** the broker and node run on
   Node ≥ 22.13 (`node:sqlite`) or Bun (`bun:sqlite`), chosen at startup.
   **Dependencies:** none at runtime.
-- **Coordinator interface = MCP.** The broker serves an MCP endpoint
-  (`/mcp`) with tools such as `swarm_start(plan)`, `swarm_status`,
+- **Coordinator interface: OpenCode only (decision 2).** The OpenCode plugin
+  registers tools such as `swarm_start(plan)`, `swarm_status`,
   `swarm_approve`, `swarm_pause`, `swarm_invite` and
-  `swarm_decide(job, decision)`. OpenCode and Claude Code both speak MCP, so
-  the coordinator works on **both hosts** and the `AGENTS.md` parity rule
-  holds cheaply. Each host plugin adds slash commands (`/swarm …`) and
-  panel rows that call the same API.
+  `swarm_decide(job, decision)`, plus the `/swarm …` slash commands and
+  panel rows. All of them are thin calls to the broker's HTTP API. Keeping
+  the tool logic in the broker, behind a versioned API, leaves room to add
+  an MCP endpoint (`/mcp`) later as a Claude Code coordinator without
+  changing the broker.
 - **Workers:** a `Runner` interface. v1 is `runner-opencode` (headless
   `opencode serve`, loading this package in **worker mode** so the
   implementer and reviewer prompts and permissions are superagent's own).
-  A `claude -p` runner can follow later. Until then, Claude Code is
-  coordinator-only, and that gap is written up in `docs/claude-code.md`.
+  A `claude -p` runner is deferred along with the rest of Claude Code
+  support.
 - **Version handshake:** nodes send `{protocol, superswarm}`. The broker
   refuses leases to a node on a different protocol major version, and warns
   when the plugin versions differ.
@@ -645,32 +646,25 @@ mid-job leads to the job being reaped and re-run, and the stale push being
 rejected. A revoked node can't fetch.
 
 **Phase 4 — Operations.** `--daemon` units, profiler suggestions,
-pre-warmed worktree pool, merge-queue batching, `claude -p` runner, optional
-LLM gateway.
+pre-warmed worktree pool, merge-queue batching, optional LLM gateway.
 
 **Phase 5 — Scale, evidence-driven.** A benchmark harness (synthetic plans,
 mock models) that measures queue latency, lease throughput and git serving.
+
+**Later — Claude Code.** An MCP coordinator endpoint on the broker, a
+`claude -p` runner, and Claude Code panel rows. Not scheduled (decision 2).
 Postgres, Redis or NATS adapters only if that benchmark shows SQLite or a
 single broker is the bottleneck.
 
 ---
 
-## 16. Open decisions (need the owner)
+## 16. Decisions (owner, 2026-12-09)
 
-1. **Fork shape.** Recommended: keep the full superagent tree and add
-   `swarm/`, preserving skills, roster, panel and Claude Code support.
-   Alternative: a standalone OpenCode-only package as in v0, which gives up
-   the shared skills and upstream merges.
-2. **Claude Code.** Recommended: coordinator parity through MCP, with
-   OpenCode-only workers in v1 and the gap documented. Alternative:
-   OpenCode-only, which needs an `AGENTS.md` change.
-3. **Language and build.** Recommended: JS with JSDoc and no build step,
-   matching superagent. Alternative: TypeScript with a `dist/` build, as in
-   v0.
-4. **Name.** Recommended: `superswarm` (package, plugin id, CLI), matching
-   the repo. Alternative: `@taylorelley/superagent-swarm`.
-5. **Human gates.** Recommended: approve the spec and the epic-level plan
-   once. Epic task plans are reviewed by `plan-reviewer` and auto-approved.
-   Alternative: a human approves each epic's task plan.
-6. **Threat model.** Recommended: user-owned nodes only (§10). Alternative:
-   team-shared nodes, which needs per-user identity and audit.
+| # | Question | Decision |
+|---|---|---|
+| 1 | Fork shape | **Keep the full superagent tree** and add `swarm/`. Upstream stays a git remote and is merged in, not rebased (see `AGENTS.md`). |
+| 2 | Claude Code | **Not supported for now.** Superswarm is OpenCode-only. The inherited `claude-code/` tree stays and its tests stay green, so upstream merges stay clean, but it isn't advertised and gets no swarm features. The MCP coordinator and `claude -p` runner are deferred (§15, "Later"). |
+| 3 | Language and build | JavaScript with JSDoc and `// @ts-check`, no build step. |
+| 4 | Name | `superswarm` for the package, OpenCode plugin ids, repository, update target, CLI and panel brand. Internal superagent names (agent, skill namespace, config file, state directories) stay as they are, to keep upstream merges cheap. Superswarm therefore replaces superagent and can't be installed beside it. |
+| 5 | Human gates | The human approves the spec and the epic-level plan once. Each epic's task plan is reviewed by `plan-reviewer` and approved automatically. |
+| 6 | Threat model | Nodes are machines the user controls (§10). |

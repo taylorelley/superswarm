@@ -6,7 +6,7 @@ skills methodology it inherited from [Superpowers](https://github.com/obra/super
 execution substrate — a roster of specialist agents, each routable to its own
 model, coordinated by an orchestrator that schedules work rather than doing it.
 
-> **Fork-specific.** This layer lives only in `taylorelley/superagent`. It is
+> **Fork-specific.** This layer lives only in `taylorelley/superswarm`. It is
 > not part of upstream `obra/superpowers` and is not proposed for it.
 >
 > This page describes the team, and how the OpenCode plugin carries it. The
@@ -430,7 +430,7 @@ commands.
 Once per plugin instance, on the first session it sees — not once per
 session, so a dispatch's child sessions don't repeat it, and never during
 startup, so a slow network cannot delay OpenCode — the plugin asks GitHub
-whether a newer Superagent exists: a release first (`GET /repos/taylorelley/superagent/releases/latest`),
+whether a newer Superagent exists: a release first (`GET /repos/taylorelley/superswarm/releases/latest`),
 falling back to `package.json` on the default branch if this repo has not cut
 one yet. The result is cached to
 `<configDir>/superagent/update-check.json` and reused for `updateCheck.intervalHours`
@@ -459,9 +459,9 @@ own. `/update install` shells out, in order of preference, to:
 
 1. `git pull --ff-only`, when the installed package is a git checkout;
 2. `opencode plugin update <target>`, when Superagent is a package target in
-   your `plugins` (`github:taylorelley/superagent`, a version spec, …) — the
+   your `plugins` (`github:taylorelley/superswarm`, a version spec, …) — the
    target is read from your OpenCode config;
-3. `npm install superagent@git+https://github.com/taylorelley/superagent.git --prefix <configDir>`,
+3. `npm install superswarm@git+https://github.com/taylorelley/superswarm.git --prefix <configDir>`,
    the fallback documented in `.opencode/INSTALL.md`.
 
 A missing tool degrades to reporting the exact manual command rather than

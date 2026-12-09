@@ -1,4 +1,25 @@
-# Superagent
+# Superswarm
+
+**A fork of [Superagent](https://github.com/taylorelley/superagent) that adds a
+durable, distributed swarm execution backend for [OpenCode](https://opencode.ai).**
+
+> **Status: phase 0, pre-alpha.** Today Superswarm is Superagent under a new
+> name, plus a design. The swarm backend is not built yet. Its design is in
+> [docs/specs/2026-12-09-superswarm-design.md](docs/specs/2026-12-09-superswarm-design.md).
+>
+> - **OpenCode only.** The swarm layer targets OpenCode. Superagent's Claude
+>   Code plugin (`claude-code/`, `.claude-plugin/`) stays in the tree so
+>   upstream changes merge cleanly, but Superswarm does not support or
+>   advertise it yet. On Claude Code, use
+>   [Superagent](https://github.com/taylorelley/superagent).
+> - **Replaces Superagent, not alongside it.** Superswarm keeps Superagent's
+>   internal names (the `superagent` agent, `superagent:` skills,
+>   `superagent.json` config) so the two can't be told apart at runtime.
+>   Install one or the other.
+
+Everything below this line describes what Superswarm inherits from Superagent.
+
+---
 
 **An opinionated software development workflow for [OpenCode](https://opencode.ai)
 and [Claude Code](https://code.claude.com), run by a team of specialist subagents
@@ -308,22 +329,8 @@ what came back:
 
 ## Installation
 
-Superagent is a plugin for [OpenCode](https://opencode.ai) 2 and for
-[Claude Code](https://code.claude.com) 2.1.287 or later. Both get the same
-skills, roster, routing, job board, council, commands and panel.
-
-### Claude Code
-
-```text
-/plugin marketplace add taylorelley/superagent
-/plugin install superagent@superagent
-```
-
-The specialists are agent types named `superagent:<name>`, the main
-conversation takes the orchestrator role, and the panel opens beside the
-transcript (`/superagent` toggles it). Claude Code runs Claude models, so
-model routing takes Claude aliases and ids, and per-slot temperature does not
-apply. See [docs/claude-code.md](docs/claude-code.md) for everything else.
+Superswarm is a plugin for [OpenCode](https://opencode.ai) 2. Claude Code is
+not supported yet: see the note at the top.
 
 ### OpenCode
 
@@ -334,13 +341,13 @@ load in OpenCode 1.
 - Tell OpenCode:
 
   ```text
-  Fetch and follow instructions from https://raw.githubusercontent.com/taylorelley/superagent/refs/heads/main/.opencode/INSTALL.md
+  Fetch and follow instructions from https://raw.githubusercontent.com/taylorelley/superswarm/refs/heads/main/.opencode/INSTALL.md
   ```
 
 - Or install it with OpenCode's plugin manager:
 
   ```bash
-  opencode plugin add github:taylorelley/superagent
+  opencode plugin add github:taylorelley/superswarm
   ```
 
   which is the same as adding it to the `plugins` array in your
@@ -348,7 +355,7 @@ load in OpenCode 1.
 
   ```json
   {
-    "plugins": ["github:taylorelley/superagent"]
+    "plugins": ["github:taylorelley/superswarm"]
   }
   ```
 
@@ -466,17 +473,15 @@ Plugin tests live in `tests/` (see [docs/testing.md](docs/testing.md)).
 
 ## Updating
 
-On Claude Code, `claude plugin update superagent`, then `/reload-plugins`. On
-OpenCode:
+On OpenCode:
 
 ```bash
-opencode plugin update github:taylorelley/superagent
+opencode plugin update github:taylorelley/superswarm
 opencode service restart
 ```
 
-On either, `/update install` from inside a session does the same. See
-[.opencode/INSTALL.md](.opencode/INSTALL.md#updating) and
-[docs/claude-code.md](docs/claude-code.md#commands).
+`/update install` from inside a session does the same. See
+[.opencode/INSTALL.md](.opencode/INSTALL.md#updating).
 
 ## Community
 
@@ -487,7 +492,8 @@ upstream. The agent-roster, job-board and council concepts are adapted from
 [oh-my-opencode-slim](https://github.com/alvinunreal/oh-my-opencode-slim) (MIT)
 and reimplemented from scratch.
 
-- **Issues with this fork**: https://github.com/taylorelley/superagent/issues
+- **Issues with this fork**: https://github.com/taylorelley/superswarm/issues
+- **Upstream Superagent**: https://github.com/taylorelley/superagent
 - **Upstream Superpowers**: https://github.com/obra/superpowers
 - **Original announcement**: [Superpowers](https://blog.fsck.com/2025/10/09/superpowers/)
 

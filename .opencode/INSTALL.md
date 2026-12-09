@@ -1,8 +1,10 @@
-# Superagent for OpenCode
+# Superswarm for OpenCode
 
-The guide to installing, using, and troubleshooting Superagent on
-[OpenCode](https://opencode.ai). Using Claude Code instead? See
-[docs/claude-code.md](../docs/claude-code.md).
+The guide to installing, using, and troubleshooting Superswarm on
+[OpenCode](https://opencode.ai). Superswarm is a fork of
+[Superagent](https://github.com/taylorelley/superagent), and most of this guide
+still calls the inherited layer "Superagent". Superswarm supports OpenCode
+only.
 
 ## Prerequisites
 
@@ -13,6 +15,13 @@ The guide to installing, using, and troubleshooting Superagent on
 
 ## Installation
 
+### Before you install: remove Superagent
+
+Superswarm keeps Superagent's agent, skill and command names. If Superagent is
+also installed, whichever loads second skips every one of those names with a
+warning. Remove any `superagent` entry from your `plugins` first. Your
+`superagent.json` settings carry over unchanged.
+
 ### Before you install: check for name conflicts
 
 Superagent registers a roster of agents and a few slash commands
@@ -20,7 +29,7 @@ Superagent registers a roster of agents and a few slash commands
 never edits your `opencode.json`, and at runtime it never
 overwrites a name you already have — a collision is skipped with a warning
 and your definition wins (see
-[docs/superagent.md](https://github.com/taylorelley/superagent/blob/main/docs/superagent.md#names)) —
+[docs/superagent.md](https://github.com/taylorelley/superswarm/blob/main/docs/superagent.md#names)) —
 so skipping this check is never unsafe. It only means you find out about a
 collision from a log line after restarting OpenCode instead of before.
 
@@ -55,7 +64,7 @@ check first and report the result before editing `opencode.json`:
 ### Add the plugin
 
 ```bash
-opencode plugin add github:taylorelley/superagent
+opencode plugin add github:taylorelley/superswarm
 ```
 
 That installs the package into OpenCode's plugin cache and adds it to the
@@ -64,7 +73,7 @@ or per project:
 
 ```json
 {
-  "plugins": ["github:taylorelley/superagent"]
+  "plugins": ["github:taylorelley/superswarm"]
 }
 ```
 
@@ -85,9 +94,9 @@ left over from OpenCode 1). Turn it off with `{"tui": {"enabled": false}}` in
 
 1. Upgrade OpenCode: `curl -fsSL https://opencode.ai/v2/install | bash`.
 2. In `opencode.json`, rename `plugin` to `plugins` and replace
-   `superagent@git+https://github.com/taylorelley/superagent.git` with
-   `github:taylorelley/superagent` — or remove the old entry and run
-   `opencode plugin add github:taylorelley/superagent`.
+   `superswarm@git+https://github.com/taylorelley/superswarm.git` with
+   `github:taylorelley/superswarm` — or remove the old entry and run
+   `opencode plugin add github:taylorelley/superswarm`.
 3. Remove the `superagent` entry from `tui.json`.
 4. Drop `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true` from how you start
    OpenCode; V2's `subagent` tool supports background dispatch natively.
@@ -149,7 +158,7 @@ not change it.
 ## Updating
 
 ```bash
-opencode plugin update github:taylorelley/superagent
+opencode plugin update github:taylorelley/superswarm
 opencode service restart
 ```
 
@@ -170,12 +179,12 @@ the check off with `{"updateCheck": {"enabled": false}}` in `superagent.json`.
 To follow a branch or tag, append it:
 
 ```bash
-opencode plugin add 'github:taylorelley/superagent#main'
+opencode plugin add 'github:taylorelley/superswarm#main'
 ```
 
 A branch moves, so that selects a line of development rather than pinning one.
 For a reproducible install, append a release tag (`#v2026.11.0`; see the
-[releases](https://github.com/taylorelley/superagent/releases)) or a full
+[releases](https://github.com/taylorelley/superswarm/releases)) or a full
 commit SHA instead.
 
 ## How it works
@@ -222,8 +231,8 @@ Use OpenCode's native `skill` tool to list and load skills.
 
 ### Plugin not loading
 
-1. `opencode plugin list` — is `superagent` listed and active?
-2. Check logs: `opencode run --standalone --print-logs "hello" < /dev/null 2>&1 | grep -iE 'superagent|plugin'`.
+1. `opencode plugin list` — is `superswarm` listed and active?
+2. Check logs: `opencode run --standalone --print-logs "hello" < /dev/null 2>&1 | grep -iE 'superswarm|superagent|plugin'`.
    A `failed to load plugin` line names the cause.
 3. Verify the entry is under `plugins` (OpenCode 2), not `plugin` (OpenCode 1).
 4. Make sure you're running OpenCode 2: `opencode --version`.
@@ -235,12 +244,12 @@ npm and point OpenCode at the local package directory (OpenCode 2 local
 plugin entries must name a directory; use an absolute path):
 
 ```bash
-npm install superagent@git+https://github.com/taylorelley/superagent.git --prefix ~/.config/opencode
+npm install superswarm@git+https://github.com/taylorelley/superswarm.git --prefix ~/.config/opencode
 ```
 
 ```json
 {
-  "plugins": ["/home/you/.config/opencode/node_modules/superagent"]
+  "plugins": ["/home/you/.config/opencode/node_modules/superswarm"]
 }
 ```
 
@@ -269,7 +278,7 @@ that delegates, implementers, reviewers, an oracle, a librarian — each routabl
 to its own model. It is on by default.
 
 > **Not in upstream Superpowers.** This layer is specific to
-> `taylorelley/superagent`; installing `obra/superpowers` gets you the skills
+> `taylorelley/superswarm`; installing `obra/superpowers` gets you the skills
 > without it.
 
 Parallel dispatch uses the `subagent` tool's built-in `background: true`;
@@ -285,11 +294,11 @@ plain skills behaviour back:
 
 If your agents do not appear, or a name collides with one of your own, see
 ["Before you install: check for name conflicts"](#before-you-install-check-for-name-conflicts)
-above and [docs/superagent.md](https://github.com/taylorelley/superagent/blob/main/docs/superagent.md).
+above and [docs/superagent.md](https://github.com/taylorelley/superswarm/blob/main/docs/superagent.md).
 
 ## Getting Help
 
-- Report issues: https://github.com/taylorelley/superagent/issues
+- Report issues: https://github.com/taylorelley/superswarm/issues
 - Agent-team layer and configuration: [docs/superagent.md](../docs/superagent.md)
-- Main documentation: https://github.com/taylorelley/superagent
+- Main documentation: https://github.com/taylorelley/superswarm
 - OpenCode docs: https://opencode.ai/v2/docs/
