@@ -1,6 +1,6 @@
 {
   "name": "superagent",
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "description": "An agent team for Claude Code: TDD, debugging and planning skills, a specialist roster with per-role model routing, a job board that stops parallel agents colliding, and a council",
   "author": {
     "name": "taylorelley"

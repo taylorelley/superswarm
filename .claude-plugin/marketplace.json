@@ -9,7 +9,7 @@
       "name": "superagent",
       "source": "./",
       "description": "An agent team for Claude Code: skills, a specialist roster with per-role model routing, a job board and a council",
-      "version": "2026.12.1"
+      "version": "2026.12.2"
     }
   ]
 }
