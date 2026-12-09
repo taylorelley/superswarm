@@ -122,6 +122,27 @@ export const casRef = async (
 ) => (await git(exchange, ['update-ref', ref, newSha, oldSha], { allowFail: true })).code === 0;
 
 /**
+ * Move every ref in `updates` in one `update-ref --stdin` transaction: all
+ * move or none do. `oldSha` null means the ref must not exist yet. False if
+ * any ref no longer holds its `oldSha`.
+ * @param {string} exchange
+ * @param {{ ref: string, newSha: string, oldSha: string | null }[]} updates
+ */
+export const casRefs = async (exchange, updates) => {
+  const lines = ['start\n'];
+  for (const u of updates) {
+    lines.push(
+      u.oldSha === null
+        ? `create ${u.ref} ${u.newSha}\n`
+        : `update ${u.ref} ${u.newSha} ${u.oldSha}\n`,
+    );
+  }
+  lines.push('prepare\n', 'commit\n');
+  const input = lines.join('');
+  return (await git(exchange, ['update-ref', '--stdin'], { input, allowFail: true })).code === 0;
+};
+
+/**
  * Copy the run branch into the user's repository.
  * @param {{ repoRoot: string, exchange: string, runId: string }} o
  */

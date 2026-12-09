@@ -45,7 +45,7 @@ const epic = (slug, deps, writeGlobs, verify = null) => ({
 });
 
 /** A run of two epics, `core` then `api`, building on one contract file. */
-const setup = async (settings = {}, { apiVerify = null, options = {} } = {}) => {
+const setup = async (settings = {}, { apiVerify = null, coreVerify = null, options = {} } = {}) => {
   const repo = await makeRepo();
   const swarmDir = path.join(tmpDir('swarm-epics'), '.swarm');
   const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
@@ -72,7 +72,10 @@ const setup = async (settings = {}, { apiVerify = null, options = {} } = {}) => 
     runPlan: {
       title: 'Run',
       contracts: [{ path: 'contract.txt', content: 'v1\n' }],
-      epics: [epic('core', [], ['core/**']), epic('api', ['core'], ['api/**'], apiVerify)],
+      epics: [
+        epic('core', [], ['core/**'], coreVerify),
+        epic('api', ['core'], ['api/**'], apiVerify),
+      ],
     },
     epicPlans: {
       core: { title: 'core', tasks: [task(1, ['core/a.txt'])] },
@@ -202,8 +205,8 @@ test('a task that changes a contract fails the merge queue scope check', async (
 });
 
 /** Escalate core's task to the architect and approve `content` as the new contract. */
-const approveChange = (s, content) => {
-  const e = s.epicRow('core');
+const approveChange = (s, content, slug = 'core') => {
+  const e = s.epicRow(slug);
   const job = s.take((j) => j.kind === 'IMPLEMENT' && j.epicId === e.id);
   s.scheduler.complete('local', job.id, job.epoch, { outcome: 'blocked', report: 'needs v2' });
   const adj = s.take((j) => j.kind === 'ADJUDICATE');
@@ -265,4 +268,23 @@ test("an epic's verify command checks every tree merged into it", async () => {
   const t = s.store.get('SELECT * FROM tasks WHERE id = ?', job.taskId);
   assert.equal(t.status, 'FIXING');
   assert.match(t.findings, /test -f api\/missing\.txt/);
+});
+
+test('a contract change that fails one epic check moves no ref and creates no epic ref', async () => {
+  const s = await setup({}, { coreVerify: 'grep -q v1 contract.txt', options: ADJUDICATE.options });
+  const runTip = await s.ref(runBranch('r1'));
+  const t = approveChange(s, 'v2\n');
+  await s.integrator.kick();
+  assert.equal(await s.ref(runBranch('r1')), runTip, 'run branch unchanged');
+  for (const slug of ['core', 'api']) {
+    const found = await git(
+      s.exchange,
+      ['rev-parse', '-q', '--verify', `refs/heads/${epicBranch('r1', slug)}`],
+      { allowFail: true },
+    );
+    assert.notEqual(found.code, 0, `no ${slug} epic ref was created`);
+  }
+  const row = s.store.get('SELECT * FROM tasks WHERE id = ?', t.id);
+  assert.equal(row.status, 'ESCALATED');
+  assert.match(row.reason, /epic core fails its checks with the change/);
 });

@@ -16,6 +16,7 @@ import {
   commitFiles,
   ensureRef,
   publishStack,
+  casRefs,
 } from '../../swarm/exchange.js';
 import { makeRepo, writeFile, commitAll, tmpDir } from './helpers/git-fixture.mjs';
 
@@ -106,4 +107,55 @@ test('commitFiles commits on a parent in a bare repo without moving refs', async
   });
   assert.equal(await gitOut(repo, ['rev-parse', 'refs/heads/swarm-stack/r2/01-a']), base);
   assert.equal(await gitOut(repo, ['rev-parse', 'refs/heads/swarm-stack/r2/02-b']), sha);
+});
+
+test('casRefs moves every ref in one transaction, or none', async () => {
+  const repo = await makeRepo();
+  const first = await gitOut(repo, ['rev-parse', 'HEAD']);
+  writeFile(repo, 'later.txt', 'x\n');
+  const second = await commitAll(repo, 'later');
+  const swarmDir = path.join(tmpDir('swarm-dir'), '.swarm');
+  const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
+  await fetchBase({ exchange, repoRoot: repo, runId: 'r1' });
+  await git(exchange, ['update-ref', 'refs/heads/a', first]);
+  await git(exchange, ['update-ref', 'refs/heads/b', first]);
+  const tip = (name) => gitOut(exchange, ['rev-parse', `refs/heads/${name}`]);
+
+  // b's expected value is stale: nothing moves, not even a.
+  assert.equal(
+    await casRefs(exchange, [
+      { ref: 'refs/heads/a', newSha: second, oldSha: first },
+      { ref: 'refs/heads/b', newSha: second, oldSha: second },
+    ]),
+    false,
+  );
+  assert.equal(await tip('a'), first);
+  assert.equal(await tip('b'), first);
+
+  // A create of an existing ref also fails the batch.
+  assert.equal(
+    await casRefs(exchange, [
+      { ref: 'refs/heads/c', newSha: second, oldSha: null },
+      { ref: 'refs/heads/a', newSha: second, oldSha: null },
+    ]),
+    false,
+  );
+  assert.equal(
+    await gitOut(exchange, ['rev-parse', '-q', '--verify', 'refs/heads/c'], {
+      allowFail: true,
+    }).catch(() => ''),
+    '',
+  );
+
+  // A create and an update both land.
+  assert.equal(
+    await casRefs(exchange, [
+      { ref: 'refs/heads/c', newSha: second, oldSha: null },
+      { ref: 'refs/heads/b', newSha: second, oldSha: first },
+    ]),
+    true,
+  );
+  assert.equal(await tip('c'), second);
+  assert.equal(await tip('b'), second);
+  assert.equal(await tip('a'), first);
 });

@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { git, gitOut, isAncestor } from '../git.js';
-import { casRef, commitFiles, ensureRef } from '../exchange.js';
+import { casRef, casRefs, commitFiles, ensureRef } from '../exchange.js';
 import { scopeGuard, runCheckTwice } from '../gate.js';
 import { runSetup } from '../setup.js';
 import { getEpic, runContracts } from '../records.js';
@@ -277,13 +277,17 @@ export const createIntegrator = ({
     const runCheck = await check(await worktreeAt(`run-${run.id}`, runSha), [settings.verify]);
     if (!runCheck.ok)
       return fail(`the run branch fails its checks with the change:\n${runCheck.output}`);
-    const moves = [];
+    /** @type {{ ref: string, newSha: string, oldSha: string | null }[]} */
+    const updates = [{ ref: runRef, newSha: runSha, oldSha: runTip }];
+    /** @type {Record<string, string>} */
+    const epicTips = {};
     for (const epic of store.all(
       "SELECT * FROM epics WHERE run_id = ? AND status IN ('PLANNING', 'EXECUTING') ORDER BY slug",
       run.id,
     )) {
       const ref = `refs/heads/${epic.branch}`;
-      const tip = await ensureRef(exchange, ref, epic.tip_sha);
+      const found = await git(exchange, ['rev-parse', '-q', '--verify', ref], { allowFail: true });
+      const tip = found.code === 0 ? found.stdout.trim() : epic.tip_sha;
       const sha = await commitFiles({ repo: exchange, parent: tip, files: pending.files, message });
       const verdict = await check(await worktreeAt(epic.id, sha), [
         settings.verify,
@@ -291,17 +295,15 @@ export const createIntegrator = ({
       ]);
       if (!verdict.ok)
         return fail(`epic ${epic.slug} fails its checks with the change:\n${verdict.output}`);
-      moves.push({ epic, ref, tip, sha });
+      updates.push({ ref, newSha: sha, oldSha: found.code === 0 ? tip : null });
+      epicTips[epic.id] = sha;
     }
-    if (!(await casRef(exchange, runRef, runSha, runTip))) return fail(`${run.run_branch} moved`);
-    /** @type {Record<string, string>} */
-    const epicTips = {};
-    for (const m of moves) {
-      if (!(await casRef(exchange, m.ref, m.sha, m.tip))) return fail(`${m.epic.branch} moved`);
-      epicTips[m.epic.id] = m.sha;
-    }
+    if (!(await casRefs(exchange, updates)))
+      return fail(`${run.run_branch} or an epic branch moved`);
     applyContractResult(store, now(), run.id, { ok: true, runSha, epicTips });
-    log(`applied a contract change to ${run.run_branch} and ${moves.length} epic(s)`);
+    log(
+      `applied a contract change to ${run.run_branch} and ${Object.keys(epicTips).length} epic(s)`,
+    );
     await onRunBranch(run.id);
   };
 
