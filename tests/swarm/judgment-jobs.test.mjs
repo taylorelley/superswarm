@@ -266,3 +266,47 @@ test('a write job may not change a contract, whatever its write globs say', asyn
   assert.equal(r.outcome, 'gate_failed');
   assert.match(r.findings, /src\/contract\.js/);
 });
+
+const epicVerifyJob = (base, epicVerify) => ({
+  id: 'job_ev',
+  epoch: 1,
+  kind: 'IMPLEMENT',
+  agent: 'implementer',
+  runId: 'r1',
+  epicId: 'e',
+  taskId: 't',
+  input: {
+    n: 1,
+    title: 'x',
+    brief: 'b',
+    writeGlobs: ['src/**'],
+    protectedGlobs: [],
+    verify: null,
+    epicVerify,
+    startSha: base,
+    forkSha: base,
+  },
+});
+
+const implementerWritingOneFile = async (req) => {
+  writeFile(req.directory, 'src/core/x.js', 'export const X = 1;\n');
+  await commitAll(req.directory, 'edit');
+  const report = req.prompt.match(/full report to (\S+?\.md)/)?.[1];
+  if (report) fs.writeFileSync(report, '**Status:** DONE\n');
+  return '**Status:** DONE';
+};
+
+test('a write job fails its gate when the epic verify command fails', async () => {
+  const { base, ctx } = await setup();
+  const runner = createFakeRunner(implementerWritingOneFile);
+  const r = await runJob(epicVerifyJob(base, 'exit 1'), ctx(runner, { gateRetries: 0 }));
+  assert.equal(r.outcome, 'gate_failed');
+  assert.match(r.findings, /`exit 1` exited 1/);
+});
+
+test('a write job passes when the epic verify command passes', async () => {
+  const { base, ctx } = await setup();
+  const runner = createFakeRunner(implementerWritingOneFile);
+  const r = await runJob(epicVerifyJob(base, 'true'), ctx(runner, { gateRetries: 0 }));
+  assert.equal(r.outcome, 'done');
+});
