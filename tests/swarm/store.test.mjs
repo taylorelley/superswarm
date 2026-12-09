@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openStore } from '../../swarm/store.js';
-import { SCHEMA_VERSION } from '../../swarm/schema.js';
+import { DatabaseSync } from 'node:sqlite';
+import { SCHEMA_SQL, SCHEMA_VERSION } from '../../swarm/schema.js';
 import { newId } from '../../swarm/ids.js';
 
 const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-store-')), 'swarm.db');
@@ -78,6 +79,32 @@ test('a database from a newer superswarm is refused', () => {
   a.run("UPDATE meta SET value = '999' WHERE key = 'schema_version'");
   a.close();
   assert.throws(() => openStore(file), /newer than this superswarm/);
+});
+
+test('a version 1 database is migrated in place and keeps its rows', () => {
+  const file = tmpFile();
+  const v1 = new DatabaseSync(file);
+  v1.exec(SCHEMA_SQL);
+  v1.exec("INSERT INTO meta (key, value) VALUES ('schema_version', '1')");
+  v1.exec(
+    `INSERT INTO runs (id, plan_path, base_sha, run_branch, status, created_at, updated_at)
+     VALUES ('r1', 'p.md', 'abc', 'swarm/r1', 'DONE', 1, 1)`,
+  );
+  v1.close();
+  const store = openStore(file);
+  assert.equal(store.get("SELECT value FROM meta WHERE key = 'schema_version'").value, '2');
+  const run = store.get("SELECT * FROM runs WHERE id = 'r1'");
+  assert.equal(run.status, 'DONE');
+  assert.equal(run.budget_warned, 0);
+  assert.equal(run.base_ref, null);
+  const epicColumns = store.all('PRAGMA table_info(epics)').map((c) => c.name);
+  for (const c of ['goal', 'write_globs', 'plan_text', 'run_sha', 'integrated_at']) {
+    assert.ok(epicColumns.includes(c), `missing epics.${c}`);
+  }
+  store.close();
+  const again = openStore(file);
+  assert.equal(again.get("SELECT value FROM meta WHERE key = 'schema_version'").value, '2');
+  again.close();
 });
 
 test('newId has a prefix and 12 hex characters', () => {
