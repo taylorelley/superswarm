@@ -12,6 +12,9 @@ import { git } from '../git.js';
 import { jobRef } from '../exchange.js';
 import { scopeGuard, runCheckTwice } from '../gate.js';
 import { runSetup } from '../setup.js';
+import { parsePlan } from '../plan.js';
+import { checkEpicPlan } from '../run-plan.js';
+import { extractBlock, parseDecision } from '../decisions.js';
 import {
   implementPrompt,
   fixPrompt,
@@ -19,6 +22,13 @@ import {
   gateRetryPrompt,
   reviewPrompt,
   finalReviewPrompt,
+  planEpicPrompt,
+  planProblemsPrompt,
+  planRevisePrompt,
+  planReviewPrompt,
+  adjudicatePrompt,
+  architectPrompt,
+  decisionRetryPrompt,
   parseStatus,
   parseVerdict,
 } from './prompts.js';
@@ -72,7 +82,7 @@ const runGates = async (ctx, input, dir, head) => {
     base: input.forkSha,
     head,
     writeGlobs: input.writeGlobs,
-    protectedGlobs: ctx.settings.protected,
+    protectedGlobs: [...ctx.settings.protected, ...(input.protectedGlobs ?? [])],
     maxChangedFiles: ctx.settings.maxChangedFiles,
   });
   if (!scope.ok)
@@ -92,7 +102,7 @@ const runGates = async (ctx, input, dir, head) => {
 
 /** @param {JobContext} ctx @param {any} input */
 const verifyCommands = (ctx, input) => [
-  ...new Set([input.verify, ctx.settings.verify].filter(Boolean)),
+  ...new Set([input.verify, input.epicVerify, ctx.settings.verify].filter(Boolean)),
 ];
 
 /**
@@ -303,10 +313,285 @@ const runReviewJob = async (job, ctx, signal) => {
 };
 
 /**
+ * A read-only agent session for the judgment jobs: one worktree at
+ * `input.startSha`, any number of turns, usage added up.
+ * @param {any} job @param {JobContext} ctx @param {AbortSignal} [signal]
+ */
+const judgmentSession = async (job, ctx, signal) => {
+  const { dir, scratch } = await ctx.workspace.prepare(job.id, job.input.startSha);
+  const usage = newUsage();
+  /** @param {string} name @param {string} text */
+  const file = (name, text) => {
+    const p = path.join(scratch, name);
+    fs.writeFileSync(p, text);
+    return p;
+  };
+  /** @param {string} agent @param {string} prompt @param {string | null} sessionID */
+  const ask = async (agent, prompt, sessionID = null) => {
+    const r = await ctx.runner.run({
+      agent: ctx.agentName(agent),
+      directory: dir,
+      prompt,
+      sessionID,
+      title:
+        `superswarm ${job.kind.toLowerCase().replace('_', ' ')} ${job.input.slug ?? job.input.epic?.slug ?? ''}`
+          .replace(/\s+/g, ' ')
+          .trim(),
+      signal,
+    });
+    addUsage(usage, r);
+    if (r.outcome === 'failed')
+      throw new Error(`the ${agent} session failed (provider or tool error)`);
+    return r;
+  };
+  return { dir, usage, file, ask, done: () => ctx.workspace.remove(job.id).catch(() => {}) };
+};
+
+/** @param {string[]} globs */
+const bullets = (globs) => (globs.length ? globs.map((g) => `- \`${g}\``).join('\n') : '- (none)');
+
+/** The epic as the lead and the plan reviewer read it. @param {any} input */
+const epicMarkdown = (input) =>
+  [
+    `# Epic ${input.slug}: ${input.title}`,
+    '',
+    '## Goal',
+    '',
+    input.goal || '(the run plan gives no more than the title)',
+    '',
+    '## Paths this epic may write',
+    '',
+    bullets(input.writeGlobs),
+    '',
+    '## Contracts (read-only; build against them)',
+    '',
+    bullets(input.contracts),
+    '',
+    input.verify ? `## Epic check\n\n\`${input.verify}\` must pass on every merged tree.\n` : '',
+    '## The rest of the run',
+    '',
+    `The run plan: \`${input.runPlan}\` (in this worktree).`,
+    '',
+    ...(input.others ?? []).map(
+      (/** @type {any} */ e) =>
+        `- ${e.slug}: ${e.title} (${e.status}) — writes ${e.writeGlobs.join(', ')}`,
+    ),
+  ].join('\n');
+
+/** Why `text` is not an acceptable task plan for this epic. @param {string} text @param {any} input */
+const planProblems = (text, input) => {
+  try {
+    return checkEpicPlan(parsePlan(text), {
+      writeGlobs: input.writeGlobs,
+      contracts: input.contracts,
+    });
+  } catch (error) {
+    return [/** @type {Error} */ (error).message];
+  }
+};
+
+/**
+ * PLAN_EPIC: the lead writes the epic's task plan, superswarm checks it
+ * parses and stays inside the epic, and plan-reviewer reviews it; up to
+ * `planRounds` review rounds, resuming the lead's session each time.
+ * @param {any} job @param {JobContext} ctx @param {AbortSignal} [signal]
+ */
+const runPlanEpicJob = async (job, ctx, signal) => {
+  const input = job.input;
+  const session = await judgmentSession(job, ctx, signal);
+  try {
+    const epicPath = session.file('epic.md', epicMarkdown(input));
+    const rounds = Math.max(1, ctx.settings.planRounds ?? 3);
+    let reply = await session.ask(
+      job.agent,
+      planEpicPrompt({
+        epicPath,
+        slug: input.slug,
+        writeGlobs: input.writeGlobs,
+        contracts: input.contracts,
+      }),
+    );
+    const lead = reply.sessionID;
+    let repairs = 0;
+    for (let round = 1; ;) {
+      const text = extractBlock(reply.text, 'SWARM-PLAN');
+      const problems =
+        text === null
+          ? ['the reply has no <<<SWARM-PLAN … SWARM-PLAN>>> block']
+          : planProblems(text, input);
+      if (problems.length) {
+        if (repairs >= ctx.settings.gateRetries) {
+          return {
+            outcome: 'rejected',
+            rounds: round,
+            findings: `The lead's plan stayed invalid:\n${problems.map((p) => `- ${p}`).join('\n')}`,
+            planText: text,
+            sessionID: lead,
+            usage: session.usage,
+          };
+        }
+        repairs += 1;
+        reply = await session.ask(job.agent, planProblemsPrompt({ problems }), lead);
+        continue;
+      }
+      const planPath = session.file('plan.md', /** @type {string} */ (text));
+      const review = await session.ask(
+        input.reviewAgent ?? 'plan-reviewer',
+        planReviewPrompt({ planPath, epicPath }),
+      );
+      const verdict = parseVerdict(review.text);
+      if (verdict === 'unclear')
+        throw new Error('the plan reviewer ended without a SWARM-VERDICT line');
+      if (verdict === 'approve') {
+        return {
+          outcome: 'approved',
+          planText: text,
+          rounds: round,
+          sessionID: lead,
+          usage: session.usage,
+        };
+      }
+      if (round >= rounds) {
+        return {
+          outcome: 'rejected',
+          rounds: round,
+          findings: review.text,
+          planText: text,
+          sessionID: lead,
+          usage: session.usage,
+        };
+      }
+      round += 1;
+      reply = await session.ask(job.agent, planRevisePrompt({ findings: review.text }), lead);
+    }
+  } finally {
+    await session.done();
+  }
+};
+
+/** The escalation packet as the lead reads it. @param {any} p */
+const packetMarkdown = (p) =>
+  [
+    `# Escalation: task ${p.n} of epic ${p.epic.slug}: ${p.title}`,
+    '',
+    `**Why it stopped:** ${p.reason}`,
+    `**Fix rounds used:** ${p.fixRound}. **Earlier rulings on it:** ${p.rulings.length}.`,
+    p.headSha ? `**Its last commits:** ${p.headSha} (fetch it to look)` : '**It has no commits.**',
+    '',
+    '## The task brief',
+    '',
+    p.brief,
+    '',
+    '## Files it may change',
+    '',
+    bullets(p.writeGlobs),
+    p.verify ? `\nIts check: \`${p.verify}\`` : '',
+    '',
+    '## The last findings',
+    '',
+    p.findings || '(none)',
+    '',
+    "## The implementer's last report",
+    '',
+    p.report || '(none)',
+    '',
+    `## The epic: ${p.epic.title}`,
+    '',
+    p.epic.goal || '',
+    '',
+    'Paths the epic may write:',
+    bullets(p.epic.writeGlobs),
+    '',
+    'Contracts (read-only):',
+    bullets(p.contracts),
+    '',
+    '## The other tasks of the epic',
+    '',
+    ...p.siblings.map(
+      (/** @type {any} */ t) => `- ${t.n}. ${t.title} — ${t.status} — ${t.files.join(', ')}`,
+    ),
+    '',
+    '## Earlier rulings on this task',
+    '',
+    ...(p.rulings.length
+      ? p.rulings.map((/** @type {any} */ r) => `- ${r.decision}: ${r.ruling}`)
+      : ['(none)']),
+  ].join('\n');
+
+/** The contract change request as the architect reads it. @param {any} input @param {string} dir */
+const requestMarkdown = (input, dir) =>
+  [
+    `# Contract change request from epic ${input.epic.slug} (task ${input.task.n}: ${input.task.title})`,
+    '',
+    '## The request',
+    '',
+    input.request,
+    '',
+    `**The lead's ruling:** ${input.leadRuling}`,
+    '',
+    `The run plan: \`${input.runPlan}\` (in this worktree).`,
+    '',
+    '## The current contracts',
+    '',
+    ...input.contracts.flatMap((/** @type {string} */ c) => {
+      const p = path.join(dir, c);
+      const text = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '(missing)';
+      return [`### \`${c}\``, '', '```', text.trimEnd(), '```', ''];
+    }),
+  ].join('\n');
+
+/**
+ * ADJUDICATE and ARCHITECT_DECISION: one read-only session that ends in a
+ * decision block. One retry in the same session if the block is unreadable;
+ * after that the job fails, and the broker retries it like any infra failure.
+ * @param {any} job @param {JobContext} ctx @param {AbortSignal} [signal]
+ */
+const runDecisionJob = async (job, ctx, signal) => {
+  const who = job.kind === 'ADJUDICATE' ? 'lead' : 'architect';
+  const session = await judgmentSession(job, ctx, signal);
+  try {
+    let prompt;
+    if (who === 'lead') {
+      const packetPath = session.file('packet.md', packetMarkdown(job.input));
+      const jsonPath = session.file('packet.json', JSON.stringify(job.input, null, 2));
+      prompt = adjudicatePrompt({ packetPath, jsonPath });
+    } else {
+      prompt = architectPrompt({
+        requestPath: session.file('request.md', requestMarkdown(job.input, session.dir)),
+      });
+    }
+    let reply = await session.ask(job.agent, prompt);
+    let parsed = parseDecision(reply.text, who);
+    if (!parsed.ok) {
+      reply = await session.ask(
+        job.agent,
+        decisionRetryPrompt({ problems: parsed.problems }),
+        reply.sessionID,
+      );
+      parsed = parseDecision(reply.text, who);
+    }
+    if (!parsed.ok) throw new Error(`the ${who} gave no valid decision: ${parsed.problems[0]}`);
+    return {
+      outcome: 'decided',
+      decision: parsed.decision,
+      sessionID: reply.sessionID,
+      usage: session.usage,
+    };
+  } finally {
+    await session.done();
+  }
+};
+
+/**
  * Run a leased job.
  * @param {any} job a LeasedJob from the scheduler
  * @param {JobContext} ctx
  * @param {AbortSignal} [signal] aborted with reason 'deadline', 'lost' or 'stopped'
  */
-export const runJob = (job, ctx, signal) =>
-  WRITE.has(job.kind) ? runWriteJob(job, ctx, signal) : runReviewJob(job, ctx, signal);
+export const runJob = (job, ctx, signal) => {
+  if (WRITE.has(job.kind)) return runWriteJob(job, ctx, signal);
+  if (job.kind === 'PLAN_EPIC') return runPlanEpicJob(job, ctx, signal);
+  if (job.kind === 'ADJUDICATE' || job.kind === 'ARCHITECT_DECISION')
+    return runDecisionJob(job, ctx, signal);
+  return runReviewJob(job, ctx, signal);
+};
