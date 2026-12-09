@@ -1,0 +1,149 @@
+// @ts-check
+/**
+ * The blackboard schema. One SQLite database per repository, at
+ * `.swarm/swarm.db`, written only by the broker process. Status lists
+ * include the states later phases use (epic planning, approval), so adding
+ * those phases needs no table rebuild.
+ */
+
+export const SCHEMA_VERSION = 1;
+
+export const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  plan_path TEXT NOT NULL,
+  base_sha TEXT NOT NULL,
+  run_branch TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN
+    ('PLANNING','AWAITING_APPROVAL','EXECUTING','PAUSED','INTEGRATING','DONE','FAILED','CANCELLED')),
+  reason TEXT,
+  budget_json TEXT NOT NULL DEFAULT '{}',
+  spent_micros INTEGER NOT NULL DEFAULT 0,
+  spent_tokens INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS epics (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  slug TEXT NOT NULL,
+  title TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  fork_sha TEXT NOT NULL,
+  tip_sha TEXT NOT NULL,
+  final_head TEXT,
+  final_findings TEXT,
+  status TEXT NOT NULL CHECK (status IN
+    ('BLOCKED','PLANNING','EXECUTING','FINAL_REVIEW','FINAL_FIX','FINAL_RE_REVIEW',
+     'INTEGRATING','INTEGRATED','ESCALATED','ABORTED')),
+  reason TEXT,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (run_id, slug)
+);
+
+CREATE TABLE IF NOT EXISTS epic_deps (
+  epic_id TEXT NOT NULL REFERENCES epics(id),
+  depends_on_epic_id TEXT NOT NULL REFERENCES epics(id),
+  PRIMARY KEY (epic_id, depends_on_epic_id)
+);
+
+CREATE TABLE IF NOT EXISTS contracts (
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  glob TEXT NOT NULL,
+  PRIMARY KEY (run_id, glob)
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  epic_id TEXT NOT NULL REFERENCES epics(id),
+  n INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  brief TEXT NOT NULL,
+  write_globs TEXT NOT NULL,
+  read_globs TEXT NOT NULL DEFAULT '[]',
+  verify_cmd TEXT,
+  priority INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL CHECK (status IN
+    ('BLOCKED','READY','IMPLEMENTING','IN_REVIEW','FIXING','QUEUED','MERGED','ESCALATED','CANCELLED')),
+  reason TEXT,
+  fix_round INTEGER NOT NULL DEFAULT 0,
+  fork_sha TEXT,
+  head_sha TEXT,
+  agent_session TEXT,
+  agent_node TEXT,
+  report TEXT,
+  findings TEXT,
+  queued_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (epic_id, n)
+);
+
+CREATE TABLE IF NOT EXISTS task_deps (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  depends_on_task_id TEXT NOT NULL REFERENCES tasks(id),
+  PRIMARY KEY (task_id, depends_on_task_id)
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  epic_id TEXT REFERENCES epics(id),
+  task_id TEXT REFERENCES tasks(id),
+  kind TEXT NOT NULL CHECK (kind IN
+    ('IMPLEMENT','FIX','REVIEW','RE_REVIEW','FINAL_REVIEW','FINAL_FIX',
+     'PLAN_EPIC','ADJUDICATE','ARCHITECT_DECISION')),
+  agent TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('BLOCKED','READY','LEASED','DONE','FAILED','CANCELLED')),
+  priority INTEGER NOT NULL DEFAULT 0,
+  input_json TEXT NOT NULL,
+  output_json TEXT,
+  lease_node TEXT,
+  lease_epoch INTEGER NOT NULL DEFAULT 0,
+  lease_expires_at INTEGER,
+  deadline_at INTEGER,
+  infra_retries INTEGER NOT NULL DEFAULT 0,
+  result_ref TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS jobs_ready ON jobs (status, priority DESC, created_at);
+
+CREATE TABLE IF NOT EXISTS nodes (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  credential_hash TEXT,
+  is_local INTEGER NOT NULL DEFAULT 0,
+  trusted_integrator INTEGER NOT NULL DEFAULT 0,
+  slots_json TEXT NOT NULL DEFAULT '{}',
+  max_agent_jobs INTEGER NOT NULL,
+  max_verify INTEGER NOT NULL,
+  versions_json TEXT NOT NULL DEFAULT '{}',
+  last_seen_at INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('ONLINE','DRAINING','OFFLINE','REVOKED'))
+);
+
+CREATE TABLE IF NOT EXISTS usage (
+  job_id TEXT NOT NULL REFERENCES jobs(id),
+  node_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL,
+  cost_micros INTEGER,
+  at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  payload TEXT,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
+`;

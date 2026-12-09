@@ -1,0 +1,303 @@
+// @ts-check
+/**
+ * The merge queue. One approved task at a time: merge its commits into the
+ * epic branch with `--no-ff`, verify the merged tree, and move the branch
+ * with a compare-and-swap. Then, once an epic passes its final review, the
+ * same for the epic into the run branch. Git work happens in worktrees of
+ * the exchange repo under `.swarm/integration/`.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { git, gitOut, isAncestor } from '../git.js';
+import { casRef } from '../exchange.js';
+import { scopeGuard, runCheckTwice } from '../gate.js';
+import { runSetup } from '../setup.js';
+import { getEpic } from '../records.js';
+import {
+  applyMergeResult,
+  applyIntegrateResult,
+  nextMergeCandidate,
+  nextIntegration,
+} from '../transitions.js';
+
+/**
+ * @param {{
+ *   store: import('../store.js').Store,
+ *   exchange: string,
+ *   swarmDir: string,
+ *   settings: any,
+ *   verifySem: { run: <T>(fn: () => Promise<T>) => Promise<T> },
+ *   setupCacheRoot: string,
+ *   now?: () => number,
+ *   log?: (msg: string) => void,
+ *   onRunBranch?: (runId: string) => Promise<void> | void,
+ *   onRunDone?: (runId: string) => Promise<void> | void,
+ * }} o
+ */
+export const createIntegrator = ({
+  store,
+  exchange,
+  swarmDir,
+  settings,
+  verifySem,
+  setupCacheRoot,
+  now = Date.now,
+  log = () => {},
+  onRunBranch = () => {},
+  onRunDone = () => {},
+}) => {
+  /** A clean worktree of the exchange repo at `sha`. @param {string} name @param {string} sha */
+  const worktreeAt = async (name, sha) => {
+    const dir = path.join(swarmDir, 'integration', name);
+    if (fs.existsSync(path.join(dir, '.git'))) {
+      await git(dir, ['merge', '--abort'], { allowFail: true });
+      await git(dir, ['checkout', '-q', '--detach', '--force', sha]);
+      await git(dir, ['clean', '-q', '-fd']);
+    } else {
+      fs.rmSync(dir, { recursive: true, force: true });
+      await git(exchange, ['worktree', 'prune']);
+      fs.mkdirSync(path.dirname(dir), { recursive: true });
+      await git(exchange, ['worktree', 'add', '-q', '--detach', dir, sha]);
+    }
+    return dir;
+  };
+
+  /**
+   * Setup, then each check command, on the tree in `dir`.
+   * @param {string} dir @param {(string | null)[]} commands
+   * @returns {Promise<{ ok: true } | { ok: false, setupFailed?: boolean, output: string }>}
+   */
+  const check = async (dir, commands) => {
+    const unique = [...new Set(commands.filter(Boolean))];
+    if (!unique.length) return { ok: true };
+    const setup = await runSetup({
+      dir,
+      setup: settings.setup,
+      setupCache: settings.setupCache,
+      keyFiles: settings.setupKeyFiles,
+      cacheRoot: setupCacheRoot,
+    });
+    if (!setup.ok)
+      return { ok: false, setupFailed: true, output: `setup failed:\n${setup.output ?? ''}` };
+    for (const command of unique) {
+      const r = await verifySem.run(() =>
+        runCheckTwice(/** @type {string} */ (command), { cwd: dir }),
+      );
+      if (r.flaky) log(`check "${command}" failed once and then passed: flaky`);
+      if (!r.ok)
+        return {
+          ok: false,
+          output: `\`${command}\` ${r.timedOut ? 'timed out' : `exited ${r.code}`}:\n\n${r.output}`,
+        };
+    }
+    return { ok: true };
+  };
+
+  /** @param {string} dir */
+  const conflictedFiles = async (dir) =>
+    (await gitOut(dir, ['diff', '--name-only', '--diff-filter=U'])).split('\n').filter(Boolean);
+
+  /** @param {any} task */
+  const mergeTask = async (task) => {
+    const epic = getEpic(store, task.epic_id);
+    const ref = `refs/heads/${epic.branch}`;
+    const tip = await gitOut(exchange, ['rev-parse', ref]);
+    if (await isAncestor(exchange, task.head_sha, tip)) {
+      // Merged before a crash, but not recorded.
+      applyMergeResult(store, now(), task.id, { ok: true, mergeSha: tip });
+      return;
+    }
+    const scope = await scopeGuard({
+      cwd: exchange,
+      base: task.fork_sha,
+      head: task.head_sha,
+      writeGlobs: JSON.parse(task.write_globs),
+      protectedGlobs: settings.protected,
+      maxChangedFiles: settings.maxChangedFiles,
+    });
+    if (!scope.ok) {
+      applyMergeResult(store, now(), task.id, { error: `scope: ${scope.violations.join('; ')}` });
+      return;
+    }
+    const dir = await worktreeAt(epic.id, tip);
+    const merge = await git(
+      dir,
+      [
+        'merge',
+        '-q',
+        '--no-ff',
+        '--no-edit',
+        '-m',
+        `superswarm: merge task ${task.n}: ${task.title}`,
+        task.head_sha,
+      ],
+      { allowFail: true },
+    );
+    if (merge.code !== 0) {
+      const files = await conflictedFiles(dir);
+      await git(dir, ['merge', '--abort'], { allowFail: true });
+      if (files.length) applyMergeResult(store, now(), task.id, { conflict: true, files });
+      else applyMergeResult(store, now(), task.id, { error: merge.stderr });
+      return;
+    }
+    const verdict = await check(dir, [task.verify_cmd, settings.verify]);
+    if (!verdict.ok) {
+      applyMergeResult(
+        store,
+        now(),
+        task.id,
+        'setupFailed' in verdict && verdict.setupFailed
+          ? { error: verdict.output }
+          : { verifyFailed: true, output: verdict.output },
+      );
+      return;
+    }
+    const mergeSha = await gitOut(dir, ['rev-parse', 'HEAD']);
+    if (!(await casRef(exchange, ref, mergeSha, tip))) {
+      applyMergeResult(store, now(), task.id, { error: `${epic.branch} moved during the merge` });
+      return;
+    }
+    applyMergeResult(store, now(), task.id, { ok: true, mergeSha });
+    log(`merged task ${task.n} into ${epic.branch} at ${mergeSha.slice(0, 10)}`);
+  };
+
+  /** @param {any} epic */
+  const integrateEpic = async (epic) => {
+    const run = store.get('SELECT * FROM runs WHERE id = ?', epic.run_id);
+    const epicRef = `refs/heads/${epic.branch}`;
+    const runRef = `refs/heads/${run.run_branch}`;
+    let tip = await gitOut(exchange, ['rev-parse', epicRef]);
+
+    if (epic.final_head && epic.final_head !== tip) {
+      if (!(await isAncestor(exchange, tip, epic.final_head))) {
+        applyIntegrateResult(store, now(), epic.id, {
+          ok: false,
+          output: 'the final fix does not build on the epic branch',
+        });
+        return;
+      }
+      const dir = await worktreeAt(epic.id, epic.final_head);
+      const verdict = await check(dir, [settings.verify]);
+      if (!verdict.ok) {
+        applyIntegrateResult(store, now(), epic.id, { ok: false, output: verdict.output });
+        return;
+      }
+      if (!(await casRef(exchange, epicRef, epic.final_head, tip))) {
+        applyIntegrateResult(store, now(), epic.id, { ok: false, output: `${epic.branch} moved` });
+        return;
+      }
+      tip = epic.final_head;
+    }
+
+    const runTip = await gitOut(exchange, ['rev-parse', runRef]);
+    let runSha = runTip;
+    if (!(await isAncestor(exchange, tip, runTip))) {
+      const dir = await worktreeAt(`run-${run.id}`, runTip);
+      const merge = await git(
+        dir,
+        [
+          'merge',
+          '-q',
+          '--no-ff',
+          '--no-edit',
+          '-m',
+          `superswarm: merge ${epic.slug} (${epic.title})`,
+          tip,
+        ],
+        { allowFail: true },
+      );
+      if (merge.code !== 0) {
+        const files = await conflictedFiles(dir);
+        await git(dir, ['merge', '--abort'], { allowFail: true });
+        applyIntegrateResult(store, now(), epic.id, {
+          ok: false,
+          output: files.length ? `merge conflict in ${files.join(', ')}` : merge.stderr,
+        });
+        return;
+      }
+      // The run branch had nothing else: the merged tree is the epic's verified tree.
+      if (runTip !== epic.fork_sha) {
+        const verdict = await check(dir, [settings.verify]);
+        if (!verdict.ok) {
+          applyIntegrateResult(store, now(), epic.id, { ok: false, output: verdict.output });
+          return;
+        }
+      }
+      runSha = await gitOut(dir, ['rev-parse', 'HEAD']);
+      if (!(await casRef(exchange, runRef, runSha, runTip))) {
+        applyIntegrateResult(store, now(), epic.id, {
+          ok: false,
+          output: `${run.run_branch} moved`,
+        });
+        return;
+      }
+    }
+    // Publish first, so a run is never DONE before its branch is in the repository.
+    await onRunBranch(run.id);
+    const { runDone } = applyIntegrateResult(store, now(), epic.id, {
+      ok: true,
+      tipSha: tip,
+      runSha,
+    });
+    log(`integrated ${epic.branch} into ${run.run_branch} at ${runSha.slice(0, 10)}`);
+    if (runDone) await onRunDone(run.id);
+  };
+
+  /** One unit of work; false when there was none. */
+  const step = async () => {
+    const task = nextMergeCandidate(store);
+    if (task) {
+      try {
+        await mergeTask(task);
+      } catch (error) {
+        log(`merge of task ${task.n} failed: ${/** @type {Error} */ (error).message}`);
+        applyMergeResult(store, now(), task.id, { error: /** @type {Error} */ (error).message });
+      }
+      return true;
+    }
+    const epic = nextIntegration(store);
+    if (epic) {
+      try {
+        await integrateEpic(epic);
+      } catch (error) {
+        log(`integration of ${epic.slug} failed: ${/** @type {Error} */ (error).message}`);
+        applyIntegrateResult(store, now(), epic.id, {
+          ok: false,
+          output: /** @type {Error} */ (error).message,
+        });
+      }
+      return true;
+    }
+    return false;
+  };
+
+  /** @type {Promise<void> | null} */
+  let loop = null;
+  let again = false;
+  const kick = () => {
+    if (loop) {
+      again = true;
+      return loop;
+    }
+    loop = (async () => {
+      try {
+        do {
+          again = false;
+          while (await step()) {
+            /* keep merging */
+          }
+        } while (again);
+      } finally {
+        loop = null;
+      }
+    })();
+    return loop;
+  };
+
+  return {
+    /** Start (or continue) draining the queue. Resolves when it is empty. */
+    kick,
+    /** Resolves when no merge is in progress. */
+    idle: () => loop ?? Promise.resolve(),
+  };
+};

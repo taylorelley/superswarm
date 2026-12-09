@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Run the superswarm CLI that ships with this skill. Needs Node 22.13 or later.
+# Usage: swarm <command> [args]   (swarm help lists the commands)
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec node --disable-warning=ExperimentalWarning "$here/../../../swarm/cli.js" "$@"

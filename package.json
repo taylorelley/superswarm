@@ -1,0 +1,46 @@
+{
+  "name": "superswarm",
+  "version": "2026.12.1",
+  "description": "Superagent fork with a durable, distributed swarm execution backend for OpenCode",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taylorelley/superswarm.git"
+  },
+  "main": ".opencode/plugins/superagent.js",
+  "bin": {
+    "superswarm": "swarm/cli.js"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "format": "prettier --write '**/*.{js,mjs,cjs}'",
+    "format:check": "prettier --check '**/*.{js,mjs,cjs}'"
+  },
+  "exports": {
+    ".": {
+      "import": "./.opencode/plugins/superagent.js"
+    },
+    "./server": {
+      "import": "./.opencode/plugins/superagent.js"
+    },
+    "./tui": {
+      "import": "./.opencode/tui/superagent-tui.js"
+    }
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "skills",
+    "tdd",
+    "debugging",
+    "collaboration",
+    "workflow",
+    "swarm",
+    "multi-agent"
+  ],
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.8.1",
+    "prettier": "^3.9.6"
+  }
+}
