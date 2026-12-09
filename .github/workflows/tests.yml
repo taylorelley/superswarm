@@ -25,6 +25,9 @@ jobs:
       - name: OpenCode plugin tests
         run: bash tests/opencode/run-tests.sh
 
+      - name: Swarm tests
+        run: bash tests/swarm/run-tests.sh
+
       # The Claude Code CLI loads the hooks module in its own engine for
       # `claude plugin validate` and `claude plugin test`; neither needs a
       # sign-in or the network. Pinned to the version the mods API was verified
