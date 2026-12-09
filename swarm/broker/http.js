@@ -25,10 +25,21 @@ export const startHttp = ({ broker, token, onShutdown, version }) => {
     [
       'POST',
       /^\/api\/runs$/,
-      (_m, body) => broker.startRun({ planPath: String(body.planPath ?? '') }),
+      (_m, body) =>
+        broker.startRun({ planPath: String(body.planPath ?? ''), budget: body.budget ?? {} }),
     ],
     ['POST', /^\/api\/runs\/([\w.-]+)\/pause$/, (m) => ({ ok: broker.pause(m[1]) })],
-    ['POST', /^\/api\/runs\/([\w.-]+)\/resume$/, async (m) => ({ ok: await broker.resume(m[1]) })],
+    [
+      'POST',
+      /^\/api\/runs\/([\w.-]+)\/resume$/,
+      async (m, body) => ({
+        ok: await broker.resume(m[1], {
+          addUsd: Number(body.addUsd ?? 0),
+          addTokens: Number(body.addTokens ?? 0),
+        }),
+      }),
+    ],
+    ['POST', /^\/api\/runs\/([\w.-]+)\/stack$/, (m) => broker.stack(m[1])],
     ['POST', /^\/api\/runs\/([\w.-]+)\/cancel$/, (m) => ({ ok: broker.cancel(m[1]) })],
     ['POST', /^\/api\/runs\/([\w.-]+)\/sync$/, (m) => broker.sync(m[1])],
     ['POST', /^\/api\/retry\/([\w-]+)$/, (m) => broker.retry(m[1])],

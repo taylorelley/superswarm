@@ -7,12 +7,23 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { gitOut } from '../git.js';
+import { git, gitOut } from '../git.js';
 import { openStore } from '../store.js';
 import { parsePlan } from '../plan.js';
+import { isRunPlan, parseRunPlan, flatRunPlan, checkEpicPlan } from '../run-plan.js';
+import { panelSnapshot, writePanelSnapshot } from '../panel.js';
 import { createScheduler, newRunId, LOCAL_NODE_ID } from '../scheduler.js';
 import { applyJobResult, retryEntity } from '../transitions.js';
-import { ensureExchange, fetchBase, createRunRefs, syncBack, runBranch } from '../exchange.js';
+import {
+  ensureExchange,
+  fetchBase,
+  createRunRefs,
+  commitFiles,
+  syncBack,
+  runBranch,
+  stackBranch,
+  publishStack,
+} from '../exchange.js';
 import { createSemaphore } from '../semaphore.js';
 import { createLocalClient } from '../client-local.js';
 import { createNodeDaemon } from '../node/daemon.js';
@@ -109,11 +120,20 @@ export const createBroker = async ({
       log(`run ${runId} is done: branch ${runBranch(runId)} is in your repository`),
   });
 
+  const writePanel = () => {
+    const [latestRun] = scheduler.status();
+    if (latestRun) writePanelSnapshot(swarmDir, panelSnapshot(latestRun, now()));
+  };
+
   const onChange = () => {
+    writePanel();
     daemon?.wake();
     void integrator
       .kick()
-      .then(() => daemon?.wake())
+      .then(() => {
+        writePanel();
+        daemon?.wake();
+      })
       .catch((error) => log(`merge queue: ${error.message}`));
   };
 
@@ -160,6 +180,7 @@ export const createBroker = async ({
     try {
       if (scheduler.reap() > 0) onChange();
       else void integrator.kick().catch((error) => log(`merge queue: ${error.message}`));
+      writePanel();
       if (executing()) idleSince = now();
       else if (now() - idleSince > swarm.idleExitMinutes * 60_000) onIdle();
     } catch (error) {
@@ -168,10 +189,36 @@ export const createBroker = async ({
   }, tickMs);
   timer.unref?.();
 
-  /** @param {{ planPath: string }} o */
-  const startRun = async ({ planPath }) => {
+  /**
+   * Read a plan: a run plan of epics (with any task plans it names), or a
+   * flat plan, which runs as one epic.
+   * @param {string} abs
+   */
+  const readPlan = (abs) => {
+    const text = fs.readFileSync(abs, 'utf8');
+    if (!isRunPlan(text)) {
+      const plan = parsePlan(text);
+      return { runPlan: flatRunPlan(plan), epicPlans: { main: plan }, flat: true };
+    }
+    const runPlan = parseRunPlan(text);
+    /** @type {Record<string, import('../plan.js').Plan>} */
+    const epicPlans = {};
+    const contracts = runPlan.contracts.map((c) => c.path);
+    for (const e of runPlan.epics) {
+      if (!e.planPath) continue;
+      const plan = parsePlan(fs.readFileSync(path.resolve(repoRoot, e.planPath), 'utf8'));
+      const problems = checkEpicPlan(plan, { writeGlobs: e.writeGlobs, contracts });
+      if (problems.length)
+        throw new Error(`epic ${e.slug} (${e.planPath}): ${problems.join('; ')}`);
+      epicPlans[e.slug] = plan;
+    }
+    return { runPlan, epicPlans, flat: false };
+  };
+
+  /** @param {{ planPath: string, budget?: { usd?: number | null, tokens?: number | null } }} o */
+  const startRun = async ({ planPath, budget = {} }) => {
     const abs = path.resolve(repoRoot, planPath);
-    const plan = parsePlan(fs.readFileSync(abs, 'utf8'));
+    const { runPlan, epicPlans, flat } = readPlan(abs);
     const rel = path.relative(repoRoot, abs);
     await ensureNode();
     /** @type {string[]} */
@@ -183,12 +230,50 @@ export const createBroker = async ({
     }
     const runId = newRunId(rel);
     const baseSha = await fetchBase({ exchange, repoRoot, runId });
-    await createRunRefs({ exchange, runId, baseSha, epicSlug: 'main' });
-    scheduler.createRun({ runId, planPath: rel, plan, baseSha });
+    const runSha = runPlan.contracts.length
+      ? await commitFiles({
+          repo: exchange,
+          parent: baseSha,
+          files: runPlan.contracts,
+          message: `superswarm: contracts for ${runId}`,
+        })
+      : baseSha;
+    await createRunRefs({ exchange, runId, baseSha, runSha, epicSlug: flat ? 'main' : null });
+    const baseRef =
+      (
+        await git(repoRoot, ['symbolic-ref', '--short', '-q', 'HEAD'], { allowFail: true })
+      ).stdout.trim() || null;
+    scheduler.createRun({
+      runId,
+      planPath: rel,
+      runPlan,
+      epicPlans,
+      baseSha,
+      runSha,
+      baseRef,
+      budget: {
+        usd: budget.usd ?? swarm.budget?.usd ?? null,
+        tokens: budget.tokens ?? swarm.budget?.tokens ?? null,
+      },
+      options: {
+        adjudicate: swarm.adjudicate !== false,
+        maxAdjudications: swarm.maxAdjudications ?? 2,
+      },
+    });
     idleSince = now();
     onChange();
-    log(`run ${runId} started from ${baseSha.slice(0, 10)}: ${plan.tasks.length} tasks`);
-    return { runId, branch: runBranch(runId), tasks: plan.tasks.length, warnings };
+    const tasks = Object.values(epicPlans).reduce((n, p) => n + p.tasks.length, 0);
+    log(
+      `run ${runId} started from ${baseSha.slice(0, 10)}: ${runPlan.epics.length} epic(s), ${tasks} task(s) planned`,
+    );
+    return {
+      runId,
+      branch: runBranch(runId),
+      epics: runPlan.epics.length,
+      tasks,
+      contracts: runPlan.contracts.length,
+      warnings,
+    };
   };
 
   /** @param {string} runId */
@@ -206,10 +291,10 @@ export const createBroker = async ({
     }),
     /** @param {string} runId */
     pause: (runId) => scheduler.pauseRun(latest(runId)),
-    /** @param {string} runId */
-    resume: async (runId) => {
+    /** @param {string} runId @param {{ addUsd?: number, addTokens?: number }} [raise] */
+    resume: async (runId, raise = {}) => {
       await ensureNode();
-      const ok = scheduler.resumeRun(latest(runId));
+      const ok = scheduler.resumeRun(latest(runId), raise);
       onChange();
       return ok;
     },
@@ -227,6 +312,36 @@ export const createBroker = async ({
       const id = latest(runId);
       await syncBack({ repoRoot, exchange, runId: id });
       return { branch: runBranch(id) };
+    },
+    /**
+     * One branch per integrated epic, in the order they reached the run
+     * branch, each at the run-branch commit that merged it: a stack of
+     * PRs whose diffs are one epic each. Copied into the repository.
+     * @param {string} runId
+     */
+    stack: async (runId) => {
+      const id = latest(runId);
+      const run = store.get('SELECT * FROM runs WHERE id = ?', id);
+      if (!run) throw new Error(`no run ${runId}`);
+      const integrated = store.all(
+        `SELECT slug, title, run_sha FROM epics WHERE run_id = ? AND status = 'INTEGRATED'
+         ORDER BY integrated_at, id`,
+        id,
+      );
+      if (!integrated.length) throw new Error(`no epic of run ${id} has been integrated yet`);
+      /** @type {{ branch: string, slug: string, title: string, sha: string }[]} */
+      const layers = [];
+      for (const e of integrated) {
+        if (layers.at(-1)?.sha === e.run_sha) continue;
+        layers.push({
+          branch: stackBranch(id, layers.length + 1, e.slug),
+          slug: e.slug,
+          title: e.title,
+          sha: e.run_sha,
+        });
+      }
+      await publishStack({ repoRoot, exchange, runId: id, layers });
+      return { runId: id, status: run.status, base: run.base_ref ?? run.base_sha, layers };
     },
     /** Let the merge queue drain (tests). */
     settle: () => integrator.idle(),

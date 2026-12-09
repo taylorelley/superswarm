@@ -21,15 +21,19 @@ import {
   brokerInfoPath,
 } from './broker/process.js';
 import { createRunner as createOpenCodeRunner } from './node/runner-opencode.js';
-import { renderStatus } from './render.js';
+import { renderStatus, renderRulings, renderStack } from './render.js';
 import { runDoctor } from './doctor.js';
 import { packageVersion } from './paths.js';
 
 const CLI_PATH = fileURLToPath(new URL('./cli.js', import.meta.url));
-const USAGE = `  superswarm start <plan.md>    start a run (starts the broker if needed)
+const USAGE = `  superswarm start <plan.md> [--budget-usd N] [--budget-tokens N]
+                                start a run (starts the broker if needed)
   superswarm status [--json] [--all]
   superswarm wait [run] [--timeout <s>]
-  superswarm pause|resume|cancel|sync [run]   (run defaults to the latest)
+  superswarm pause|cancel|sync [run]   (run defaults to the latest)
+  superswarm resume [run] [--budget-usd +N] [--budget-tokens +N]
+  superswarm rulings [run]      what the lead and the architect decided
+  superswarm stack [run]        one branch per integrated epic, for stacked PRs
   superswarm retry <task-or-epic-id>
   superswarm stop               stop this repository's broker
   superswarm doctor             check what a run needs
@@ -46,13 +50,26 @@ const parseArgs = (argv) => {
     if (a.startsWith('--')) {
       const key = a.slice(2);
       const next = argv[i + 1];
-      if (['repo', 'timeout'].includes(key) && next !== undefined) {
+      if (['repo', 'timeout', 'budget-usd', 'budget-tokens'].includes(key) && next !== undefined) {
         flags[key] = next;
         i += 1;
       } else flags[key] = true;
     } else positional.push(a);
   }
   return { positional, flags };
+};
+
+/**
+ * A non-negative number from a flag, `+N` allowed; undefined when absent.
+ * @param {string | boolean | undefined} value @param {string} name
+ */
+const amount = (value, name) => {
+  if (value === undefined) return undefined;
+  const n = Number(String(value).replace(/^\+/, ''));
+  if (typeof value !== 'string' || !Number.isFinite(n) || n < 0) {
+    throw new Error(`--${name} needs a number, e.g. --${name} 20`);
+  }
+  return n;
 };
 
 /** @param {string} dir */
@@ -155,11 +172,17 @@ export const main = async (argv) => {
     case 'start': {
       if (!rest[0]) throw new Error('usage: superswarm start <plan.md>');
       const planPath = path.relative(repoRoot, path.resolve(process.cwd(), rest[0]));
-      const r = await callBroker(await broker(), 'POST', '/api/runs', { planPath });
+      const budget = {
+        usd: amount(flags['budget-usd'], 'budget-usd'),
+        tokens: amount(flags['budget-tokens'], 'budget-tokens'),
+      };
+      const r = await callBroker(await broker(), 'POST', '/api/runs', { planPath, budget });
       for (const w of r.warnings) console.log(`warning: ${w}`);
-      console.log(
-        `started run ${r.runId}: ${r.tasks} tasks. The result lands on branch ${r.branch}.`,
-      );
+      const shape =
+        r.epics > 1 || r.contracts
+          ? `${r.epics} epics, ${r.tasks} tasks planned so far${r.contracts ? `, ${r.contracts} contract(s)` : ''}`
+          : `${r.tasks} tasks`;
+      console.log(`started run ${r.runId}: ${shape}. The result lands on branch ${r.branch}.`);
       console.log('Follow it with: superswarm status');
       return 0;
     }
@@ -202,14 +225,41 @@ export const main = async (argv) => {
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
+    case 'rulings': {
+      const status = await callBroker(await broker(), 'GET', '/api/status');
+      const r =
+        run === 'latest'
+          ? status.runs[0]
+          : status.runs.find((/** @type {any} */ x) => x.id === run);
+      if (!r) throw new Error(`no run ${run}`);
+      console.log(flags.json ? JSON.stringify(r.rulings, null, 2) : renderRulings(r));
+      return 0;
+    }
+    case 'stack': {
+      const r = await callBroker(
+        await broker(),
+        'POST',
+        `/api/runs/${encodeURIComponent(run)}/stack`,
+      );
+      console.log(flags.json ? JSON.stringify(r, null, 2) : renderStack(r));
+      return 0;
+    }
     case 'pause':
     case 'resume':
     case 'cancel':
     case 'sync': {
+      const body =
+        command === 'resume'
+          ? {
+              addUsd: amount(flags['budget-usd'], 'budget-usd') ?? 0,
+              addTokens: amount(flags['budget-tokens'], 'budget-tokens') ?? 0,
+            }
+          : undefined;
       const r = await callBroker(
         await broker(),
         'POST',
         `/api/runs/${encodeURIComponent(run)}/${command}`,
+        body,
       );
       console.log(
         command === 'sync'
