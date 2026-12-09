@@ -208,10 +208,10 @@ task, an epic or the run. Tasks move through a state machine, and each
 state is advanced by one job.
 
 ```text
-task:  BLOCKED → READY → IMPLEMENTING → GATED ─┬→ IN_REVIEW ─┬→ QUEUED → MERGED
-                                ▲              │ (gate fail)  │ (findings)
-                                └── FIXING ◄───┴──────────────┘
-                     fix_round > 5 or infra_retries > 3  →  ESCALATED → (ADJUDICATE)
+task:  BLOCKED → READY → IMPLEMENTING ──→ IN_REVIEW ──→ QUEUED ──→ MERGED
+                                ▲          │ (findings)    │ (merged tree fails)
+                                └─ FIXING ◄┴───────────────┘
+       blocked, fix_round > 5 or infra_retries > 3  →  ESCALATED → (ADJUDICATE)
 
 job:   BLOCKED → READY → LEASED → DONE | FAILED | CANCELLED
 ```
@@ -225,7 +225,11 @@ integration node), `VERIFY` (deterministic).
 
 1. Candidates: `READY` jobs whose `slot` the node can serve (§11), whose
    provider is under its concurrency cap, and whose run is under budget.
-2. Drop any job whose write globs overlap those of a `LEASED` job.
+2. Drop any write job whose globs overlap those of a task that is not yet
+   merged (`IMPLEMENTING`, `IN_REVIEW`, `FIXING`, `QUEUED`), or of a
+   running final fix. A task's locks are held from lease until it merges:
+   a task forked before its neighbour merged would otherwise conflict in
+   the queue.
 3. Pick the highest `priority`, which is critical-path length; age breaks
    ties.
 4. Set `LEASED`, `lease_epoch += 1`, `lease_expires_at = now + 90 s`, and
@@ -235,11 +239,15 @@ integration node), `VERIFY` (deterministic).
 a lease past expiry returns its job to `READY` with `infra_retries += 1`.
 The old epoch is dead from then on. **Wall-clock caps** per kind (for
 example, `IMPLEMENT` 45 min, `REVIEW` 15 min) turn a hung agent into a fix
-round, not an infrastructure retry.
+round, not an infrastructure retry. (A review past its cap has nothing to
+fix; it is retried.) The scope guard and checks run inside the write job,
+with the agent's session still open, so there is no separate gated state.
 
-**Broker restart:** every `LEASED` job gets `lease_expires_at = now + grace (120 s)`.
-Nodes that reconnect renew their leases, and everything else is reaped
-normally. Nothing is reaped just because the broker was down.
+**Broker restart:** jobs leased by the built-in local node died with the
+broker, so they return to `READY` at once (`infra_retries += 1`). Every
+other `LEASED` job gets `lease_expires_at = now + grace (120 s)`. Remote
+nodes that reconnect renew their leases, and everything else is reaped
+normally. Nothing remote is reaped just because the broker was down.
 
 ---
 
@@ -404,7 +412,7 @@ writer, the interface is small: `transaction(fn)` plus typed queries.
 | Ref | Written by | Notes |
 |---|---|---|
 | `swarm/<run>` | scheduler (`INTEGRATE`) | The run branch. Starts at `base_sha` plus the contract commit. |
-| `swarm/<run>/epic/<slug>` | scheduler (merge queue) | Forks from `swarm/<run>` once the epic's dependencies are integrated. |
+| `swarm-epic/<run>/<slug>` | scheduler (merge queue) | Forks from `swarm/<run>` once the epic's dependencies are integrated. Not under `swarm/<run>/`: git can't hold a branch and a branch below it. |
 | `refs/swarm/<run>/j/<job>/<epoch>` | the node holding that lease | A job's result. Write-once, one per epoch. |
 
 ### 8.3 Contract commit
@@ -426,7 +434,7 @@ For each task that passed review:
    `git merge --no-ff <head_sha>`. On conflict, escalate as a plan defect.
 2. Run the scope guard again (no trust in the node), then the task's
    `verify_cmd` and the epic's `verify_cmd` against the **merged tree**.
-3. On success, `git update-ref swarm/<run>/epic/<slug> <merge> <old_tip>`
+3. On success, `git update-ref refs/heads/swarm-epic/<run>/<slug> <merge> <old_tip>`
    (compare-and-swap), then unblock dependents in the same transaction. On
    failure, the task goes back to `FIXING` with the output tail. That counts
    as a fix round, since the task broke something it didn't test.
@@ -444,9 +452,12 @@ is a known throughput lever if §1.3's second bottleneck becomes the limit.
 
 - One cache per (node, repository): `~/.superswarm/cache/<repo-id>.git`,
   partial clone `--filter=blob:none`. Each job runs
-  `git fetch origin <fork_sha>` (allowed: `uploadpack.allowReachableSHA1InWant`
-  on the exchange repo).
-- One worktree per job, created detached at `fork_sha`. The agent commits.
+  `git fetch origin <sha>` (allowed: `uploadpack.allowAnySHA1InWant` on the
+  exchange repo).
+- One worktree per task for write jobs, at the same path every round, so a
+  resumed OpenCode session finds its directory again; one per job for
+  reviews. Each is created detached at the job's start commit and removed
+  when the job ends. The agent commits.
   The node pushes `HEAD:refs/swarm/<run>/j/<job>/<epoch>`.
 - `setup_cmd` from the run config runs once per worktree, with a dependency
   cache keyed by lockfile hash. A pool of pre-warmed worktrees is a later
@@ -553,13 +564,16 @@ superswarm/                  (fork of superagent; upstream remote kept)
 
 - **Language:** JavaScript with JSDoc types and `// @ts-check`, with no
   build step, like superagent. **Runtime:** the broker and node run on
-  Node ≥ 22.13 (`node:sqlite`) or Bun (`bun:sqlite`), chosen at startup.
+  Node ≥ 22.13 (`node:sqlite`). Bun (`bun:sqlite`) is deferred until a
+  user needs it.
   **Dependencies:** none at runtime.
-- **Coordinator interface: OpenCode only (decision 2).** The OpenCode plugin
-  registers tools such as `swarm_start(plan)`, `swarm_status`,
-  `swarm_approve`, `swarm_pause`, `swarm_invite` and
-  `swarm_decide(job, decision)`, plus the `/swarm …` slash commands and
-  panel rows. All of them are thin calls to the broker's HTTP API. Keeping
+- **Coordinator interface: OpenCode only (decision 2).** Phase 1 ships the
+  `superswarm` CLI, the `swarm-execution` skill (which runs the CLI through
+  its `scripts/swarm` wrapper) and a `/swarm …` slash command. The plugin
+  registers agents, skills and commands but no tools, so the agent drives
+  the swarm through the skill's script; plugin tools can follow if
+  OpenCode's tool API suits. Panel rows come in phase 2. All of these are
+  thin calls to the broker's HTTP API. Keeping
   the tool logic in the broker, behind a versioned API, leaves room to add
   an MCP endpoint (`/mcp`) later as a Claude Code coordinator without
   changing the broker.
@@ -621,10 +635,11 @@ superswarm/                  (fork of superagent; upstream remote kept)
 keep the superagent test suites green.
 *Exit:* both host test suites pass, and the plugin loads as `superswarm`.
 
-**Phase 1 — Durable local substrate (one epic).** Broker process, store
-adapters, scheduler (leases, fencing, locks, critical-path priority),
+**Phase 1 — Durable local substrate (one epic).** Broker process, SQLite
+store, scheduler (leases, fencing, locks, critical-path priority),
 exchange repo, built-in local node, `runner-opencode`, gates, review jobs,
-merge queue, MCP tools, `/swarm status`. A flat superagent plan runs as one
+merge queue, the `superswarm` CLI, the `swarm-execution` skill and
+`/swarm`. Plan: `docs/superagent/plans/2026-12-09-swarm-phase-1.md`. A flat superagent plan runs as one
 epic.
 *Exit:* a 10-task plan runs end-to-end with 4 concurrent workers. `kill -9`
 on the broker mid-run, then a restart, redoes no merged task. A deliberate

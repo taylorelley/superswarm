@@ -3,9 +3,11 @@
 **A fork of [Superagent](https://github.com/taylorelley/superagent) that adds a
 durable, distributed swarm execution backend for [OpenCode](https://opencode.ai).**
 
-> **Status: phase 0, pre-alpha.** Today Superswarm is Superagent under a new
-> name, plus a design. The swarm backend is not built yet. Its design is in
-> [docs/specs/2026-12-09-superswarm-design.md](docs/specs/2026-12-09-superswarm-design.md).
+> **Status: phase 1, alpha.** Superswarm runs an approved plan as a durable
+> swarm run on one machine: parallel OpenCode workers, a review of every
+> task, a serialized merge queue, and restarts that redo no merged work. See
+> [docs/swarm.md](docs/swarm.md). Remote nodes and epics are later phases of
+> the [design](docs/specs/2026-12-09-superswarm-design.md).
 >
 > - **OpenCode only.** The swarm layer targets OpenCode. Superagent's Claude
 >   Code plugin (`claude-code/`, `.claude-plugin/`) stays in the tree so
