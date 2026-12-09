@@ -21,9 +21,17 @@ your human partner the swarm is not supported there yet and use
   approved it.
 - Your human partner asked for the swarm, or chose it at the plan's
   execution handoff.
+- The plan is a **run plan** (it has an `## Epics` section): only the swarm
+  can run it.
 
 Not for: plans still being written, a single small change, or work that
 needs a human decision between tasks.
+
+**Swarm or subagent-driven development?** For a flat plan, offer the swarm
+when it has more than ~8 tasks with several ready at once, or when the work
+should go on without this session; otherwise
+`superagent:subagent-driven-development` is simpler. Say which you chose
+and why in one line.
 
 ## Before the first run
 
@@ -41,12 +49,18 @@ tests. Per-task checks come from the plan's `**Verify:**` lines.
 ## Start
 
 ```bash
-scripts/swarm start docs/superagent/plans/<plan>.md
+scripts/swarm start docs/superagent/plans/<plan>.md [--budget-usd 20] [--budget-tokens 5000000]
 ```
 
 It prints the run id and the branch the result will land on. Commit the plan
-first: the run starts from your last commit and does not see uncommitted
-changes (it warns if there are any).
+(and any epic task plans it names) first: the run starts from your last
+commit and does not see uncommitted changes (it warns if there are any).
+Ask your human partner for a budget before a large run; `swarm.budget` in
+`superagent.json` is the default.
+
+A run plan starts every epic that waits on no other epic. An epic without a
+`**Plan:**` is planned by its lead first; each epic forks from the run branch
+once the epics it depends on are in.
 
 ## Follow
 
@@ -58,10 +72,26 @@ scripts/swarm wait --timeout 600
 Do not poll in a tight loop. Check status when your human partner asks, or
 wait with a timeout. The run continues without this session.
 
+## Rulings
+
+A task that cannot finish (blocked, still failing after 5 fix rounds, a
+merge conflict) goes to its epic's **lead** first, not to your human partner.
+The lead revises the brief, splits the task, accepts the work with a
+`<what> — <why> — <cost if wrong>` ruling, asks the architect to change a
+contract, or aborts the epic. Each decision is recorded:
+
+```bash
+scripts/swarm rulings       # every ruling in the latest run
+```
+
+Report rulings to your human partner when the run finishes, especially any
+`accept`: those are known gaps. A task the lead has ruled on twice
+(`swarm.maxAdjudications`) waits for a human.
+
 ## When it stops
 
-A run pauses itself when only escalations are left. `status` names each one
-with its reason:
+A run pauses itself when only escalations are left, and when it reaches its
+budget. `status` names each escalation with its reason:
 
 - **Merge conflict:** the plan's file lists were wrong. Tell your human
   partner which tasks collided; fixing the plan is their decision.
@@ -70,6 +100,11 @@ with its reason:
   again from scratch.
 - **Infrastructure** (runner crashed, lease expired three times): usually
   the OpenCode server. Check `scripts/swarm doctor`, then `retry`.
+- **An epic's task plan was not approved**, or **the lead aborted an epic**:
+  show the reason. Fixing the run plan is your human partner's decision; an
+  escalated epic can be retried with `scripts/swarm retry <epic-id>`.
+- **Budget:** the reason says what was spent. Only your human partner may
+  raise it: `scripts/swarm resume --budget-usd +10`.
 
 Other commands: `pause`, `resume`, `cancel` (merged work stays on the run
 branch), `sync` (copy the run branch into this repository now), and `stop`
@@ -78,5 +113,21 @@ branch), `sync` (copy the run branch into this repository now), and `stop`
 ## Finish
 
 When the run is `DONE`, its branch `swarm/<run>` holds every merged task and
-the final review's fix. Hand off with `superagent:finishing-a-development-branch`
-on that branch. Never edit `.swarm/`: it is the broker's state.
+each final review's fix. For a flat plan, hand off with
+`superagent:finishing-a-development-branch` on that branch.
+
+For a run plan, make the stack:
+
+```bash
+scripts/swarm stack
+```
+
+It creates one branch per epic, `swarm-stack/<run>/NN-<slug>`, in the order
+the epics reached the run branch, each holding exactly that epic (the first
+also holds the contracts). Hand off with
+`superagent:finishing-a-development-branch`, which uses
+`superagent:using-stacked-prs`: one PR per stack branch, each based on the
+branch below it, the first on the branch the run started from. Include the
+run's rulings in the PR descriptions.
+
+Never edit `.swarm/`: it is the broker's state.
