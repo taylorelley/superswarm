@@ -123,6 +123,60 @@ export const DEFAULTS = {
     /** Hours between checks; a cached result inside this window is reused. */
     intervalHours: 24,
   },
+
+  swarm: {
+    /** Offer `/swarm` and the swarm-execution skill. */
+    enabled: true,
+    /** Run-wide check run on every task and every merged tree, e.g. "npm test". null: none. */
+    verify: null,
+    /** Run once in each new worktree before any check, e.g. "npm ci". null: none. */
+    setup: null,
+    /** Directories `setup` produces that can be reused between worktrees, e.g. ["node_modules"]. */
+    setupCache: [],
+    /** Files whose contents key the setup cache. */
+    setupKeyFiles: [
+      'package-lock.json',
+      'pnpm-lock.yaml',
+      'yarn.lock',
+      'bun.lock',
+      'bun.lockb',
+      'requirements.txt',
+      'poetry.lock',
+      'uv.lock',
+      'Cargo.lock',
+      'go.sum',
+    ],
+    /** Paths no task may change, on top of `.swarm/**` and `.superagent/**`. */
+    protected: ['.github/**'],
+    /** A task that changes more files than this fails its scope check. */
+    maxChangedFiles: 100,
+    /** Concurrent agent jobs on the local node. */
+    maxAgentJobs: 4,
+    /** Concurrent check commands; null means half the CPU cores (at least 1). */
+    maxVerify: null,
+    /** In-job retries after a failed check, before the job ends as a fix round. */
+    gateRetries: 2,
+    leaseMs: 90000,
+    heartbeatMs: 30000,
+    restartGraceMs: 120000,
+    /** The broker exits after this many minutes with no run executing. */
+    idleExitMinutes: 15,
+    /** Wall-clock cap per job kind, in minutes. */
+    deadlines: {
+      IMPLEMENT: 45,
+      FIX: 45,
+      FINAL_FIX: 45,
+      REVIEW: 15,
+      RE_REVIEW: 15,
+      FINAL_REVIEW: 30,
+    },
+    /** `opencode`, or a path to a module exporting `createRunner(settings)` (used by tests). */
+    runner: 'opencode',
+    /** The OpenCode server worker sessions run on. See docs/swarm.md. */
+    opencode: { url: null, headers: {} },
+    /** Where node caches and worktrees live; null means $SUPERSWARM_HOME or ~/.superswarm. */
+    home: null,
+  },
 };
 
 const VALID = {
@@ -179,7 +233,15 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
  * that is valid JSON must never be able to do that.
  */
 const validate = (config) => {
-  for (const section of ['agents', 'council', 'board', 'bootstrap', 'tui', 'updateCheck']) {
+  for (const section of [
+    'agents',
+    'council',
+    'board',
+    'bootstrap',
+    'tui',
+    'updateCheck',
+    'swarm',
+  ]) {
     if (!isObject(config[section])) {
       if (config[section] !== undefined) {
         warn(`${section}: expected an object, ignoring and using defaults`);
@@ -203,6 +265,8 @@ const validate = (config) => {
   if (!isObject(config.agents.temperature))
     config.agents.temperature = { ...DEFAULTS.agents.temperature };
   if (!isObject(config.tui.agents)) config.tui.agents = { ...DEFAULTS.tui.agents };
+  if (!isObject(config.swarm.deadlines)) config.swarm.deadlines = { ...DEFAULTS.swarm.deadlines };
+  if (!isObject(config.swarm.opencode)) config.swarm.opencode = { ...DEFAULTS.swarm.opencode };
   if (
     typeof config.updateCheck.intervalHours !== 'number' ||
     !(config.updateCheck.intervalHours >= 0)

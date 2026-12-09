@@ -94,6 +94,9 @@ export const globsOverlap = (a, b) => {
   );
 };
 
+/** Does `path` match `glob`? Same dialect as `globsOverlap`: `**` crosses `/`, `*` does not. */
+export const globMatches = (glob, path) => cachedRegExp(glob).test(path);
+
 /** Which of `others` claim write access overlapping `claim`. */
 export const findConflicts = (claim, others) => {
   if (!claim?.write?.length) return [];

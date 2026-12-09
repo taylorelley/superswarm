@@ -23,6 +23,7 @@ export const SHIPPED_PRESETS = {
   solo: {
     agents: { enabled: false },
     board: { enabled: false },
+    swarm: { enabled: false },
   },
 
   /**
