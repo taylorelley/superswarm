@@ -10,7 +10,7 @@
  */
 import { globMatches } from '../core/ownership.js';
 import { parsePlan, criticalPathLengths } from './plan.js';
-import { checkEpicPlan } from './run-plan.js';
+import { checkEpicPlan, globWithin } from './run-plan.js';
 import { leadDecisionProblems, architectDecisionProblems } from './decisions.js';
 import {
   AGENT_FOR,
@@ -25,6 +25,7 @@ import {
   getTask,
   getEpic,
   getRun,
+  budgetUse,
   escalateTask,
   escalateEpic,
   checkRunStall,
@@ -367,8 +368,7 @@ const onAdjudicate = (store, at, job, r) => {
   const outside = (/** @type {string[]} */ files) =>
     files.filter(
       (f) =>
-        contracts.some((c) => globMatches(f, c) || globMatches(c, f)) ||
-        !epicGlobs.some((/** @type {string} */ g) => globMatches(g, f)),
+        contracts.some((c) => globMatches(f, c) || globMatches(c, f)) || !globWithin(f, epicGlobs),
     );
   const ruling = (/** @type {Record<string, unknown>} */ extra = {}) =>
     emit(store, at, task.run_id, 'TASK', task.id, 'RULING', {
@@ -622,7 +622,9 @@ export const applyIntegrateResult = (store, at, epicId, result) =>
 
 /** @param {Store} store @param {number} at @param {string} runId */
 const resumeIfPaused = (store, at, runId) => {
-  if (getRun(store, runId)?.status === 'PAUSED') {
+  const run = getRun(store, runId);
+  // A run paused for its budget resumes only when a human raises the budget.
+  if (run?.status === 'PAUSED' && !(budgetUse(run)?.fraction >= 1)) {
     setRun(store, at, runId, { status: 'EXECUTING', reason: null });
     emit(store, at, runId, 'RUN', runId, 'RESUMED');
   }

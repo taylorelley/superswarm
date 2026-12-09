@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore } from '../../swarm/store.js';
+import { checkBudget } from '../../swarm/records.js';
 import { createScheduler } from '../../swarm/scheduler.js';
 import {
   applyJobResult,
@@ -595,4 +596,36 @@ test("status shows epics with progress and the run's rulings", () => {
   assert.equal(run.rulings[0].payload.ruling, 'clearer');
   assert.deepEqual(run.budget, { usd: null, tokens: null });
   assert.equal(run.tasks[0].epic, 'cli');
+});
+
+test('a ruling whose glob is wider than the epic goes to a human', () => {
+  const h = setup();
+  h.store.run("UPDATE epics SET write_globs = ? WHERE slug = 'cli'", JSON.stringify(['src/cli/*']));
+  h.finish(h.leaseOne('IMPLEMENT'), { outcome: 'blocked', report: 'stuck' });
+  h.finish(h.leaseOne('ADJUDICATE'), {
+    outcome: 'decided',
+    decision: { decision: 'revise_task', brief: 'b', files: ['src/cli/**'], ruling: 'r' },
+  });
+  const t = h.taskRow('cli', 1);
+  assert.equal(t.status, 'ESCALATED');
+  assert.match(t.reason, /would write src\/cli\/\*\*, outside epic cli/);
+  assert.equal(h.events('RULING').length, 0);
+});
+
+test('a human retry in a run over budget resets the task but leaves the run paused', () => {
+  const h = setup({ options: {}, budget: { usd: 1 } });
+  h.finish(h.leaseOne('IMPLEMENT'), { outcome: 'blocked', report: 'stuck' });
+  const t = h.taskRow('cli', 1);
+  assert.equal(t.status, 'ESCALATED');
+  h.store.run('UPDATE runs SET spent_micros = ?', 2_000_000);
+  checkBudget(h.store, 4_000, 'r1');
+  assert.equal(h.store.get('SELECT status FROM runs').status, 'PAUSED');
+  retryEntity(h.store, 5_000, t.id);
+  assert.equal(h.taskRow('cli', 1).status, 'READY');
+  const run = h.store.get('SELECT status, reason FROM runs');
+  assert.equal(run.status, 'PAUSED');
+  assert.match(run.reason, /^budget: spent/);
+  assert.equal(h.s.resumeRun('r1', { addUsd: 5 }), true);
+  assert.equal(h.store.get('SELECT status FROM runs').status, 'EXECUTING');
+  assert.equal(h.leaseOne('IMPLEMENT').taskId, t.id);
 });

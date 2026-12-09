@@ -262,7 +262,7 @@ export const checkEpicPlan = (plan, { writeGlobs, contracts }) => {
     for (const file of t.writeGlobs) {
       if (contracts.some((c) => globMatches(file, c) || globMatches(c, file))) {
         problems.push(`Task ${t.n} names contract ${file}; contracts are read-only for tasks`);
-      } else if (!writeGlobs.some((g) => globMatches(g, file))) {
+      } else if (!globWithin(file, writeGlobs)) {
         problems.push(
           `Task ${t.n} names ${file}, outside this epic's paths (${writeGlobs.join(', ')})`,
         );
@@ -270,6 +270,22 @@ export const checkEpicPlan = (plan, { writeGlobs, contracts }) => {
     }
   }
   return problems;
+};
+
+/**
+ * Is a write glob (a task's, or a lead's ruling) inside the epic's write
+ * globs? A plain path is inside when an outer glob matches it. A glob is
+ * inside when it is one of the outer globs, or sits under an outer `dir/**`
+ * prefix. Outer `**` contains everything. Anything else is not inside.
+ * @param {string} glob
+ * @param {string[]} outerGlobs
+ * @returns {boolean}
+ */
+export const globWithin = (glob, outerGlobs) => {
+  if (outerGlobs.includes('**')) return true;
+  if (!/[*?[]/.test(glob)) return outerGlobs.some((g) => globMatches(g, glob));
+  if (outerGlobs.includes(glob)) return true;
+  return outerGlobs.some((g) => g.endsWith('/**') && glob.startsWith(g.slice(0, -2)));
 };
 
 /**

@@ -4,6 +4,7 @@ import {
   parseRunPlan,
   isRunPlan,
   checkEpicPlan,
+  globWithin,
   flatRunPlan,
   epicChainLengths,
   RunPlanError,
@@ -180,4 +181,23 @@ test('nested fences: an example run plan inside a longer fence is not a run plan
     ].join('\n'),
   );
   assert.equal(plan.contracts[0].content, 'Call it like this:\n```js\napi();\n```\n');
+});
+
+test("globWithin keeps a file or glob inside the epic's own globs", () => {
+  assert.equal(globWithin('src/core/x.js', ['src/core/**']), true, 'a file under a ** glob');
+  assert.equal(globWithin('src/core/*', ['src/core/*']), true, 'an equal glob');
+  assert.equal(globWithin('src/core/**', ['src/core/**']), true, 'an equal glob with **');
+  assert.equal(globWithin('src/core/x/*.js', ['src/core/**']), true, 'a glob under a ** prefix');
+  assert.equal(globWithin('anything/at/all.js', ['**']), true, 'everything is inside **');
+  assert.equal(globWithin('src/core/**', ['src/core/*']), false, 'a ** glob is wider than *');
+  assert.equal(globWithin('src/core/deep/x.js', ['src/core/*']), false, 'a file below a * glob');
+  assert.equal(globWithin('src/**.js', ['src/*.js']), false, 'a wider glob is not inside');
+  assert.equal(globWithin('src/corex/a.js', ['src/core/**']), false, 'a prefix must end at /');
+});
+
+test('checkEpicPlan rejects a task glob wider than the epic glob', () => {
+  const plan = parsePlan('# E\n\n### Task 1: a\n\n- Create: `src/core/**`\n');
+  assert.deepEqual(checkEpicPlan(plan, { writeGlobs: ['src/core/*'], contracts: [] }), [
+    "Task 1 names src/core/**, outside this epic's paths (src/core/*)",
+  ]);
 });
