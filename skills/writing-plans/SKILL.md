@@ -134,6 +134,8 @@ before dispatch and treats an overlap as a plan defect.
   and return types. A task's implementer sees only their own task; this
   block is how they learn the names and types neighboring tasks use.]
 
+**Verify:** `pytest tests/path/test.py -q`
+
 - [ ] **Step 1: Write the failing test**
 
 ```python
@@ -189,15 +191,22 @@ After writing the complete plan, look at the spec with fresh eyes and check the 
 
 If you find issues, fix them inline. No need to re-review — just fix and move on. If you find a spec requirement with no task, add the task.
 
+The `**Verify:**` line is optional: one command that must pass once the
+task is done. A swarm run (`superagent:swarm-execution`) runs it on the
+task's commits and again on the merged tree; other executors may ignore it.
+Give it when the task has a fast, specific check.
+
 ## Execution Handoff
 
 After saving the plan, offer execution choice:
 
-**"Plan complete and saved to `docs/superagent/plans/<filename>.md`. Two execution options:**
+**"Plan complete and saved to `docs/superagent/plans/<filename>.md`. Execution options:**
 
 **1. Subagent-Driven (recommended)** - I dispatch a fresh subagent per task, review between tasks, fast iteration
 
 **2. Inline Execution** - Execute tasks in this session using executing-plans, batch execution with checkpoints
+
+**3. Swarm (OpenCode)** - superswarm runs the plan in the background on parallel workers, reviews and merges each task, and survives restarts; the result is a `swarm/<run>` branch
 
 **Which approach?"**
 
@@ -208,3 +217,7 @@ After saving the plan, offer execution choice:
 **If Inline Execution chosen:**
 - **REQUIRED SUB-SKILL:** Use superagent:executing-plans
 - Batch execution with checkpoints for review
+
+**If Swarm chosen:**
+- **REQUIRED SUB-SKILL:** Use superagent:swarm-execution
+- Offer it only in OpenCode

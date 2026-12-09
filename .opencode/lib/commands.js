@@ -17,8 +17,33 @@ import { renderBoard } from './board.js';
 import { readCache, cachePath } from './update-check.js';
 import { performUpdate } from './update-install.js';
 import { warn } from './log.js';
+import { swarmReport } from './swarm-command.js';
+import {
+  COMMANDS as CORE_COMMANDS,
+  commandsToRegister as coreCommandsToRegister,
+} from '../../core/commands.js';
 
-export { COMMANDS, commandsToRegister } from '../../core/commands.js';
+/**
+ * The shared commands, plus `/swarm`, which is OpenCode-only for now: the
+ * swarm's workers are OpenCode sessions, and Claude Code support is a later
+ * phase (docs/swarm.md). Kept out of `core/commands.js` so the Claude Code
+ * plugin does not offer it.
+ */
+export const COMMANDS = {
+  ...CORE_COMMANDS,
+  swarm: {
+    description: 'Show the superswarm run, or start, pause, resume or cancel one',
+  },
+};
+
+export const commandsToRegister = (settings, existing = new Set()) => {
+  const result = coreCommandsToRegister(settings, existing);
+  if (settings?.swarm?.enabled === false) return result;
+  if (existing.has('swarm')) {
+    return { ...result, conflicts: [...result.conflicts, { kind: 'command', name: 'swarm' }] };
+  }
+  return { ...result, commands: [...result.commands, { name: 'swarm', ...COMMANDS.swarm }] };
+};
 
 /**
  * Explain what a preset switch can and cannot do.
@@ -168,7 +193,7 @@ const updateReport = (args, configDir, projectDir) => {
  * Rewrite a command into its real instruction.
  *
  * Returns the replacement text, or null to leave the command alone. `/update
- * install` returns a promise of the text, since it runs the installer; callers
+ * install` and `/swarm` return a promise of the text, since they run a process; callers
  * `await` the result either way.
  */
 export const expandCommand = (
@@ -195,6 +220,10 @@ export const expandCommand = (
 
   if (command === 'update') {
     return updateReport(args ?? '', configDir, projectDir);
+  }
+
+  if (command === 'swarm') {
+    return swarmReport(args ?? '', { projectDir });
   }
 
   return null;

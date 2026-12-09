@@ -693,7 +693,7 @@ test('commands register without clobbering existing ones', () => {
   assert.ok(names.includes('board'), 'other enabled commands should still register');
   assert.ok(!names.includes('council'));
   assert.deepEqual(conflicts, [{ kind: 'command', name: 'preset' }]);
-  assert.equal(Object.keys(COMMANDS).length, 4);
+  assert.equal(Object.keys(COMMANDS).length, 5);
   for (const command of commands) assert.ok(command.description, `${command.name}: no description`);
 });
 
@@ -881,6 +881,7 @@ test('feature commands are not offered when their feature is off', () => {
   assert.ok(names.includes('preset'), '/preset should always be available');
   assert.ok(!names.includes('board'), '/board expands to nothing when the board is off');
   assert.ok(!names.includes('council'), '/council expands to nothing when the council is off');
+  assert.ok(!names.includes('swarm'), 'the solo preset turns the swarm off');
 });
 
 test('/preset --persist creates the config directory if it is missing', () => {

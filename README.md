@@ -400,6 +400,7 @@ on how the plugin API behaves (checked against OpenCode's source) are in
 - **writing-plans**: Detailed plans with a Task Order & Dependencies table
 - **subagent-driven-development**: Parallel wave execution with per-task review
 - **executing-plans**: Inline batch execution with human checkpoints
+- **swarm-execution**: Hand an approved plan to superswarm: durable, parallel, in the background (OpenCode)
 - **dispatching-parallel-agents**: Concurrent subagent workflows for independent problems
 - **using-git-worktrees**: Isolated workspaces, including per-task wave worktrees
 - **using-stacked-prs**: A chain of small, reviewable PRs for dependent work
