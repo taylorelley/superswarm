@@ -98,3 +98,29 @@ test('critical path lengths count the longest chain to the end', () => {
   assert.equal(lengths.get(3), 1);
   assert.equal(lengths.get(4), 1);
 });
+
+test('a longer fence holds shorter ones, so headings inside it are not tasks', () => {
+  const text = [
+    '# P',
+    '### Task 1: Real',
+    '**Files:**',
+    '- Create: `a.js`',
+    '````markdown',
+    '### Task 2: Inside the example',
+    '```js',
+    'x();',
+    '```',
+    '**Files:**',
+    '- Create: `b.js`',
+    '````',
+    '~~~',
+    '### Task 3: Inside tildes',
+    '~~~',
+  ].join('\n');
+  const plan = parsePlan(text);
+  assert.deepEqual(
+    plan.tasks.map((t) => t.n),
+    [1],
+  );
+  assert.deepEqual(plan.tasks[0].writeGlobs, ['a.js']);
+});
