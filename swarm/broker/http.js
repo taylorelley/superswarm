@@ -34,8 +34,8 @@ export const startHttp = ({ broker, token, onShutdown, version }) => {
       /^\/api\/runs\/([\w.-]+)\/resume$/,
       async (m, body) => ({
         ok: await broker.resume(m[1], {
-          addUsd: Number(body.addUsd ?? 0),
-          addTokens: Number(body.addTokens ?? 0),
+          addUsd: body.addUsd,
+          addTokens: body.addTokens,
         }),
       }),
     ],

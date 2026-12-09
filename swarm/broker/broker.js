@@ -190,6 +190,36 @@ export const createBroker = async ({
   timer.unref?.();
 
   /**
+   * A plan path, resolved and confined to the repository.
+   * @param {string} p
+   */
+  const insideRepo = (p) => {
+    const abs = path.resolve(repoRoot, p);
+    const rel = path.relative(repoRoot, abs);
+    if (path.isAbsolute(p) || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw Object.assign(new Error(`plan path ${p} must be inside the repository`), {
+        status: 400,
+      });
+    }
+    return abs;
+  };
+
+  /**
+   * Every amount is absent, null, or a finite number of at least zero.
+   * @param {Record<string, unknown>} amounts
+   */
+  const checkAmounts = (amounts) => {
+    for (const [name, v] of Object.entries(amounts)) {
+      if (v === undefined || v === null) continue;
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) {
+        throw Object.assign(new Error(`budget ${name} must be a number of at least 0`), {
+          status: 400,
+        });
+      }
+    }
+  };
+
+  /**
    * Read a plan: a run plan of epics (with any task plans it names), or a
    * flat plan, which runs as one epic.
    * @param {string} abs
@@ -206,7 +236,7 @@ export const createBroker = async ({
     const contracts = runPlan.contracts.map((c) => c.path);
     for (const e of runPlan.epics) {
       if (!e.planPath) continue;
-      const plan = parsePlan(fs.readFileSync(path.resolve(repoRoot, e.planPath), 'utf8'));
+      const plan = parsePlan(fs.readFileSync(insideRepo(e.planPath), 'utf8'));
       const problems = checkEpicPlan(plan, { writeGlobs: e.writeGlobs, contracts });
       if (problems.length)
         throw new Error(`epic ${e.slug} (${e.planPath}): ${problems.join('; ')}`);
@@ -217,7 +247,8 @@ export const createBroker = async ({
 
   /** @param {{ planPath: string, budget?: { usd?: number | null, tokens?: number | null } }} o */
   const startRun = async ({ planPath, budget = {} }) => {
-    const abs = path.resolve(repoRoot, planPath);
+    checkAmounts({ usd: budget?.usd, tokens: budget?.tokens });
+    const abs = insideRepo(planPath);
     const { runPlan, epicPlans, flat } = readPlan(abs);
     const rel = path.relative(repoRoot, abs);
     await ensureNode();
@@ -293,6 +324,7 @@ export const createBroker = async ({
     pause: (runId) => scheduler.pauseRun(latest(runId)),
     /** @param {string} runId @param {{ addUsd?: number, addTokens?: number }} [raise] */
     resume: async (runId, raise = {}) => {
+      checkAmounts({ addUsd: raise.addUsd, addTokens: raise.addTokens });
       await ensureNode();
       const ok = scheduler.resumeRun(latest(runId), raise);
       onChange();

@@ -39,24 +39,31 @@ const USAGE = `  superswarm start <plan.md> [--budget-usd N] [--budget-tokens N]
   superswarm doctor             check what a run needs
   superswarm broker [--repo D]  run the broker in the foreground (internal)`;
 
+const VALUE_FLAGS = ['repo', 'timeout', 'budget-usd', 'budget-tokens'];
+const BOOLEAN_FLAGS = ['json', 'all', 'help'];
+
 /** @param {string[]} argv */
 const parseArgs = (argv) => {
   /** @type {string[]} */
   const positional = [];
   /** @type {Record<string, string | boolean>} */
   const flags = {};
+  /** @type {string[]} */
+  const unknown = [];
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a.startsWith('--')) {
-      const key = a.slice(2);
+      const [key, inline] = a.slice(2).split(/=(.*)/s);
       const next = argv[i + 1];
-      if (['repo', 'timeout', 'budget-usd', 'budget-tokens'].includes(key) && next !== undefined) {
+      if (!VALUE_FLAGS.includes(key) && !BOOLEAN_FLAGS.includes(key)) unknown.push(a);
+      else if (VALUE_FLAGS.includes(key) && inline !== undefined) flags[key] = inline;
+      else if (VALUE_FLAGS.includes(key) && next !== undefined) {
         flags[key] = next;
         i += 1;
       } else flags[key] = true;
     } else positional.push(a);
   }
-  return { positional, flags };
+  return { positional, flags, unknown };
 };
 
 /**
@@ -65,8 +72,8 @@ const parseArgs = (argv) => {
  */
 const amount = (value, name) => {
   if (value === undefined) return undefined;
-  const n = Number(String(value).replace(/^\+/, ''));
-  if (typeof value !== 'string' || !Number.isFinite(n) || n < 0) {
+  const n = Number(String(value).trim().replace(/^\+/, ''));
+  if (typeof value !== 'string' || !value.trim() || !Number.isFinite(n) || n < 0) {
     throw new Error(`--${name} needs a number, e.g. --${name} 20`);
   }
   return n;
@@ -140,7 +147,11 @@ const runBrokerForeground = async (repoRoot) => {
 
 /** @param {string[]} argv */
 export const main = async (argv) => {
-  const { positional, flags } = parseArgs(argv);
+  const { positional, flags, unknown } = parseArgs(argv);
+  if (unknown.length) {
+    console.error(`unknown flag ${unknown.join(', ')}\nusage:\n${USAGE}`);
+    return 2;
+  }
   const [command, ...rest] = positional;
   const repoRoot = repoRootFrom(typeof flags.repo === 'string' ? flags.repo : process.cwd());
 
