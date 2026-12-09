@@ -445,7 +445,7 @@ export const renderPanel = (model, h) => {
   // A spacer, not space-between, keeps every part a direct child of the
   // clickable box.
   const roster = subsystems.agents === false ? '' : ` · ${agents.length} agents`;
-  const brand = 'Superagent';
+  const brand = 'Superswarm';
   const tag = ` v${version}`;
   out.push(
     h.box(

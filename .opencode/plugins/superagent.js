@@ -197,4 +197,4 @@ const setup = async (ctx) => {
   };
 };
 
-export default { id: 'superagent', setup };
+export default { id: 'superswarm', setup };

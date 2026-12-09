@@ -46,13 +46,14 @@ export const defaultAgentConfigured = (options) =>
   );
 
 /**
- * Whether a plugin target names this package — `superagent` as a whole path
- * segment or package name (`github:taylorelley/superagent#main`,
- * `superagent@git+…`, `/x/node_modules/superagent`), not merely containing it
- * (`superagent-tools`, `my-superagent`).
+ * Whether a plugin target names this package — `superswarm` as a whole path
+ * segment or package name (`github:taylorelley/superswarm#main`,
+ * `superswarm@git+…`, `/x/node_modules/superswarm`), not merely containing it
+ * (`superswarm-tools`, `my-superswarm`). Upstream `superagent` is a different
+ * package: `/update` must never install it in this one's place.
  */
 export const isSuperagentTarget = (target) =>
-  /(^|[/:])superagent(\.git)?($|[#@/]|::)/i.test(String(target).replace(/\\/g, '/'));
+  /(^|[/:])superswarm(\.git)?($|[#@/]|::)/i.test(String(target).replace(/\\/g, '/'));
 
 /** The configured plugin target (`github:…`, a path, a package spec) that is Superagent, if any. */
 export const superagentPluginTarget = (options) => {

@@ -647,8 +647,8 @@ describe('panel', () => {
       expect(await ui.find({ type: 'Text', text: /Task 2: Two/ })).toBeDefined();
       expect(await ui.find({ type: 'Text', text: /superagent:implementer · Count/ })).toBeDefined();
       expect(await ui.find({ type: 'Text', text: /owns src\/api\/\*\*/ })).toBeDefined();
-      expect(await ui.find({ type: 'Text', text: /^Superagent$/ })).toBeDefined();
-      const footer = await ui.find({ type: 'Button', text: /Superagent/ });
+      expect(await ui.find({ type: 'Text', text: /^Superswarm$/ })).toBeDefined();
+      const footer = await ui.find({ type: 'Button', text: /Superswarm/ });
       expect(footer?.text).toMatch(/v9\.9\.9 +team · 10 agents$/);
       // Pressing the footer shows the roster, routed slots first, the rest as inherit.
       await ui.press({ key: footer!.key! } as any);

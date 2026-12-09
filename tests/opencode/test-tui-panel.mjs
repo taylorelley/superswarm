@@ -115,14 +115,14 @@ test('configuration is one footer line: preset, agent count, version', () => {
     }),
   );
 
-  assert.ok(text.includes('Superagent') && text.includes(' v0.1.0'), JSON.stringify(text));
+  assert.ok(text.includes('Superswarm') && text.includes(' v0.1.0'), JSON.stringify(text));
   assert.ok(text.includes('team · 2 agents'));
   assert.ok(!text.some((line) => line.includes(' on')), 'subsystems that are on are not news');
 });
 
 test('the footer comes last, after the live sections', () => {
   const text = lines(render({ preset: 'team', records: [dispatch()] }));
-  const footer = text.findIndex((line) => line.includes('Superagent'));
+  const footer = text.findIndex((line) => line.includes('Superswarm'));
   assert.ok(footer > text.findIndex((line) => line === 'Subagents'));
 });
 
@@ -141,7 +141,7 @@ test('the council is only mentioned when it is on, since it is off by default', 
 
 test('a panel with nothing to report still renders', () => {
   const text = lines(renderPanel(undefined, factory()));
-  assert.ok(text.some((line) => line.includes('Superagent')));
+  assert.ok(text.some((line) => line.includes('Superswarm')));
   assert.ok(text.includes('none this session'));
 });
 
@@ -149,7 +149,7 @@ test('an update is announced above the footer', () => {
   const text = lines(render({ updateAvailable: true, latestVersion: '0.2.0' }));
   const notice = text.findIndex((line) => line.includes('v0.2.0 available'));
   assert.ok(notice >= 0);
-  assert.ok(notice < text.findIndex((line) => line.includes('Superagent')));
+  assert.ok(notice < text.findIndex((line) => line.includes('Superswarm')));
 });
 
 // -------------------------------------------------------------------- agents
@@ -544,7 +544,7 @@ test('every colour comes from the theme, so the panel follows it', () => {
 
 test('a theme missing a colour renders rather than crashing', () => {
   const text = lines(renderPanel({ theme: {}, records: [dispatch()] }, factory()));
-  assert.ok(text.some((line) => line.includes('Superagent')));
+  assert.ok(text.some((line) => line.includes('Superswarm')));
 });
 
 // ---------------------------------------------------------------- shortModel
@@ -692,7 +692,7 @@ test('detail lines hang off their row on a tree guide', () => {
 test('the footer signs off with the name in bold accent', () => {
   const footer = boxWithLabel(render({ version: '0.1.0' }), ' v0.1.0');
   const [name, tag] = footer.children;
-  assert.equal(name.children[0], 'Superagent');
+  assert.equal(name.children[0], 'Superswarm');
   assert.equal(name.props.fg, 'accent');
   assert.equal(name.props.attributes, 1);
   assert.equal(tag.props.fg, 'muted');

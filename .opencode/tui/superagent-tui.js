@@ -398,4 +398,4 @@ const setup = async (context, deps = {}) => {
   };
 };
 
-export default { id: 'superagent.tui', setup };
+export default { id: 'superswarm.tui', setup };

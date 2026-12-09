@@ -1,11 +1,11 @@
 {
-  "name": "superagent",
+  "name": "superswarm",
   "version": "2026.12.1",
-  "description": "Superagent skills and agent team for OpenCode and Claude Code",
+  "description": "Superagent fork with a durable, distributed swarm execution backend for OpenCode",
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/taylorelley/superagent.git"
+    "url": "git+https://github.com/taylorelley/superswarm.git"
   },
   "main": ".opencode/plugins/superagent.js",
   "scripts": {
@@ -32,8 +32,8 @@
     "debugging",
     "collaboration",
     "workflow",
-    "claude-code",
-    "claude-code-plugin"
+    "swarm",
+    "multi-agent"
   ],
   "devDependencies": {
     "@eslint/js": "^10.0.1",

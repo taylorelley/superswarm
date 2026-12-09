@@ -5,7 +5,7 @@
  */
 
 export const REPO_OWNER = 'taylorelley';
-export const REPO_NAME = 'superagent';
+export const REPO_NAME = 'superswarm';
 
 /** Where the latest version is published: a release first, then `package.json`. */
 export const LATEST_RELEASE_URL = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`;

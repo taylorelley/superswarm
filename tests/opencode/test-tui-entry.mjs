@@ -331,7 +331,7 @@ test('the panel claims sidebar.content and renders for the slot session', async 
     assert.equal(claims.length, 1);
     assert.equal(claims[0].append, 'sidebar.content');
     const root = claims[0].render({ sessionID: 'ses_x' });
-    assert.match(textOf(root), /Superagent/);
+    assert.match(textOf(root), /Superswarm/);
   } finally {
     await cleanup();
   }
