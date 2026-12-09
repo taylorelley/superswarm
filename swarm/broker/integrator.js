@@ -3,22 +3,32 @@
  * The merge queue. One approved task at a time: merge its commits into the
  * epic branch with `--no-ff`, verify the merged tree, and move the branch
  * with a compare-and-swap. Then, once an epic passes its final review, the
- * same for the epic into the run branch. Git work happens in worktrees of
- * the exchange repo under `.swarm/integration/`.
+ * same for the epic into the run branch. An approved contract change goes
+ * first of all: committed on the run branch and on every epic still
+ * planning or executing, checked, then moved together. Git work happens in
+ * worktrees of the exchange repo under `.swarm/integration/`.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { git, gitOut, isAncestor } from '../git.js';
-import { casRef } from '../exchange.js';
+import { casRef, commitFiles, ensureRef } from '../exchange.js';
 import { scopeGuard, runCheckTwice } from '../gate.js';
 import { runSetup } from '../setup.js';
-import { getEpic } from '../records.js';
+import { getEpic, runContracts } from '../records.js';
 import {
   applyMergeResult,
   applyIntegrateResult,
+  applyContractResult,
   nextMergeCandidate,
   nextIntegration,
+  nextContractChange,
 } from '../transitions.js';
+
+const firstLine = (/** @type {unknown} */ text) =>
+  String(text ?? '')
+    .trim()
+    .split('\n')[0]
+    .slice(0, 120);
 
 /**
  * @param {{
@@ -101,7 +111,7 @@ export const createIntegrator = ({
   const mergeTask = async (task) => {
     const epic = getEpic(store, task.epic_id);
     const ref = `refs/heads/${epic.branch}`;
-    const tip = await gitOut(exchange, ['rev-parse', ref]);
+    const tip = await ensureRef(exchange, ref, epic.tip_sha);
     if (await isAncestor(exchange, task.head_sha, tip)) {
       // Merged before a crash, but not recorded.
       applyMergeResult(store, now(), task.id, { ok: true, mergeSha: tip });
@@ -112,7 +122,7 @@ export const createIntegrator = ({
       base: task.fork_sha,
       head: task.head_sha,
       writeGlobs: JSON.parse(task.write_globs),
-      protectedGlobs: settings.protected,
+      protectedGlobs: [...settings.protected, ...runContracts(store, task.run_id)],
       maxChangedFiles: settings.maxChangedFiles,
     });
     if (!scope.ok) {
@@ -140,7 +150,7 @@ export const createIntegrator = ({
       else applyMergeResult(store, now(), task.id, { error: merge.stderr });
       return;
     }
-    const verdict = await check(dir, [task.verify_cmd, settings.verify]);
+    const verdict = await check(dir, [task.verify_cmd, epic.verify_cmd, settings.verify]);
     if (!verdict.ok) {
       applyMergeResult(
         store,
@@ -166,7 +176,8 @@ export const createIntegrator = ({
     const run = store.get('SELECT * FROM runs WHERE id = ?', epic.run_id);
     const epicRef = `refs/heads/${epic.branch}`;
     const runRef = `refs/heads/${run.run_branch}`;
-    let tip = await gitOut(exchange, ['rev-parse', epicRef]);
+    let tip = await ensureRef(exchange, epicRef, epic.tip_sha);
+    const checks = [settings.verify, epic.verify_cmd];
 
     if (epic.final_head && epic.final_head !== tip) {
       if (!(await isAncestor(exchange, tip, epic.final_head))) {
@@ -177,7 +188,7 @@ export const createIntegrator = ({
         return;
       }
       const dir = await worktreeAt(epic.id, epic.final_head);
-      const verdict = await check(dir, [settings.verify]);
+      const verdict = await check(dir, checks);
       if (!verdict.ok) {
         applyIntegrateResult(store, now(), epic.id, { ok: false, output: verdict.output });
         return;
@@ -217,7 +228,7 @@ export const createIntegrator = ({
       }
       // The run branch had nothing else: the merged tree is the epic's verified tree.
       if (runTip !== epic.fork_sha) {
-        const verdict = await check(dir, [settings.verify]);
+        const verdict = await check(dir, checks);
         if (!verdict.ok) {
           applyIntegrateResult(store, now(), epic.id, { ok: false, output: verdict.output });
           return;
@@ -243,8 +254,72 @@ export const createIntegrator = ({
     if (runDone) await onRunDone(run.id);
   };
 
+  /**
+   * Commit an approved contract change on the run branch and on each epic
+   * still planning or executing (tasks never write contracts, so the same
+   * files on top of each tip is exact), check every tree, then move them all.
+   * Epics in their final review meet the change when they integrate.
+   * @param {any} run
+   */
+  const applyContract = async (run) => {
+    const pending = JSON.parse(run.pending_contract);
+    const message = `superswarm: contract change: ${firstLine(pending.ruling)}`;
+    const fail = (/** @type {string} */ output) =>
+      applyContractResult(store, now(), run.id, { ok: false, output });
+    const runRef = `refs/heads/${run.run_branch}`;
+    const runTip = await gitOut(exchange, ['rev-parse', runRef]);
+    const runSha = await commitFiles({
+      repo: exchange,
+      parent: runTip,
+      files: pending.files,
+      message,
+    });
+    const runCheck = await check(await worktreeAt(`run-${run.id}`, runSha), [settings.verify]);
+    if (!runCheck.ok)
+      return fail(`the run branch fails its checks with the change:\n${runCheck.output}`);
+    const moves = [];
+    for (const epic of store.all(
+      "SELECT * FROM epics WHERE run_id = ? AND status IN ('PLANNING', 'EXECUTING') ORDER BY slug",
+      run.id,
+    )) {
+      const ref = `refs/heads/${epic.branch}`;
+      const tip = await ensureRef(exchange, ref, epic.tip_sha);
+      const sha = await commitFiles({ repo: exchange, parent: tip, files: pending.files, message });
+      const verdict = await check(await worktreeAt(epic.id, sha), [
+        settings.verify,
+        epic.verify_cmd,
+      ]);
+      if (!verdict.ok)
+        return fail(`epic ${epic.slug} fails its checks with the change:\n${verdict.output}`);
+      moves.push({ epic, ref, tip, sha });
+    }
+    if (!(await casRef(exchange, runRef, runSha, runTip))) return fail(`${run.run_branch} moved`);
+    /** @type {Record<string, string>} */
+    const epicTips = {};
+    for (const m of moves) {
+      if (!(await casRef(exchange, m.ref, m.sha, m.tip))) return fail(`${m.epic.branch} moved`);
+      epicTips[m.epic.id] = m.sha;
+    }
+    applyContractResult(store, now(), run.id, { ok: true, runSha, epicTips });
+    log(`applied a contract change to ${run.run_branch} and ${moves.length} epic(s)`);
+    await onRunBranch(run.id);
+  };
+
   /** One unit of work; false when there was none. */
   const step = async () => {
+    const run = nextContractChange(store);
+    if (run) {
+      try {
+        await applyContract(run);
+      } catch (error) {
+        log(`contract change for ${run.id} failed: ${/** @type {Error} */ (error).message}`);
+        applyContractResult(store, now(), run.id, {
+          ok: false,
+          output: /** @type {Error} */ (error).message,
+        });
+      }
+      return true;
+    }
     const task = nextMergeCandidate(store);
     if (task) {
       try {
