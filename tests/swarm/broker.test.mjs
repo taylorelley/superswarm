@@ -1,0 +1,117 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { resolveSettings } from '../../core/config.js';
+import { gitOut } from '../../swarm/git.js';
+import { createBroker } from '../../swarm/broker/broker.js';
+import { startHttp } from '../../swarm/broker/http.js';
+import { renderStatus } from '../../swarm/render.js';
+import { createRunner } from './helpers/fake-runner-module.mjs';
+import { makeRepo, writeFile, commitAll, tmpDir } from './helpers/git-fixture.mjs';
+
+const PLAN = `# Tiny Plan
+
+## Task Order & Dependencies
+
+| Task | Agent | Depends on | Parallel with | Shared-file note |
+|---|---|---|---|---|
+| 1 — One | implementer | — | 2 | — |
+| 2 — Two | implementer | — | 1 | — |
+| 3 — Three | implementer | 1 | — | — |
+
+### Task 1: One
+
+**Files:**
+- Create: \`src/one.js\`
+
+### Task 2: Two
+
+**Files:**
+- Create: \`src/two.js\`
+
+### Task 3: Three
+
+**Files:**
+- Create: \`src/three.js\`
+`;
+
+const until = async (cond, ms = 20000) => {
+  const end = Date.now() + ms;
+  while (!(await cond())) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+};
+
+const setup = async (t) => {
+  const repo = await makeRepo();
+  writeFile(repo, 'docs/plan.md', PLAN);
+  await commitAll(repo, 'plan');
+  const settings = resolveSettings({
+    projectFile: { swarm: { verify: 'node -e "process.exit(0)"', home: tmpDir('swarm-home') } },
+  });
+  const broker = await createBroker({
+    repoRoot: repo,
+    settings,
+    runnerFactory: createRunner,
+    tickMs: 50,
+  });
+  t.after(() => broker.stop());
+  return { repo, broker };
+};
+
+test('a run executes every task, integrates, and lands its branch in the repository', async (t) => {
+  const { repo, broker } = await setup(t);
+  const started = await broker.startRun({ planPath: 'docs/plan.md' });
+  assert.equal(started.tasks, 3);
+  assert.deepEqual(started.warnings, []);
+  await until(() => broker.status().runs[0].status === 'DONE');
+  const run = broker.status().runs[0];
+  assert.deepEqual(
+    run.tasks.map((t) => t.status),
+    ['MERGED', 'MERGED', 'MERGED'],
+  );
+  const files = await gitOut(repo, ['ls-tree', '-r', '--name-only', started.branch]);
+  for (const f of ['src/one.js', 'src/two.js', 'src/three.js']) assert.ok(files.includes(f), f);
+  assert.equal(
+    await gitOut(repo, ['rev-parse', '--abbrev-ref', 'HEAD']),
+    'main',
+    'your checkout is untouched',
+  );
+  assert.match(renderStatus(broker.status()), /DONE — 3\/3 merged/);
+});
+
+test('uncommitted changes produce a warning', async (t) => {
+  const { repo, broker } = await setup(t);
+  fs.appendFileSync(path.join(repo, 'README.md'), 'dirty\n');
+  const started = await broker.startRun({ planPath: 'docs/plan.md' });
+  assert.match(started.warnings[0], /uncommitted changes/);
+});
+
+test('the HTTP API needs the token and serves status', async (t) => {
+  const { broker } = await setup(t);
+  const { server, port } = await startHttp({
+    broker,
+    token: 'sekret',
+    onShutdown: () => {},
+    version: 'test',
+  });
+  const call = (p, init = {}) => fetch(`http://127.0.0.1:${port}${p}`, init);
+  assert.equal((await call('/api/status')).status, 401);
+  assert.equal(
+    (await call('/api/status', { headers: { authorization: 'Bearer wrong!' } })).status,
+    401,
+  );
+  const ok = await call('/api/health', { headers: { authorization: 'Bearer sekret' } });
+  assert.equal((await ok.json()).version, 'test');
+  const bad = await call('/api/runs', {
+    method: 'POST',
+    headers: { authorization: 'Bearer sekret', 'content-type': 'application/json' },
+    body: JSON.stringify({ planPath: 'docs/missing.md' }),
+  });
+  assert.equal(bad.status, 400);
+  assert.match((await bad.json()).error, /ENOENT/);
+  server.closeAllConnections();
+  server.close();
+});
