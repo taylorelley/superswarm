@@ -51,9 +51,11 @@ export const writePanelSnapshot = (swarmDir, snapshot) => {
   try {
     const file = path.join(swarmDir, PANEL_FILE);
     const strip = (/** @type {any} */ s) => JSON.stringify({ ...s, at: 0 });
-    if (fs.existsSync(file)) {
+    try {
       const old = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (strip(old) === strip(snapshot)) return false;
+    } catch {
+      // missing or corrupt: fall through and (re)write it
     }
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(snapshot));

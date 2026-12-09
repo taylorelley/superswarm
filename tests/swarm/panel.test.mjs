@@ -71,6 +71,15 @@ test('the snapshot file is rewritten only when the run changes', () => {
   assert.equal(readPanelSnapshot(tmpDir('swarm-none')), null);
 });
 
+test('a corrupt existing snapshot file is rewritten', () => {
+  const dir = tmpDir('swarm-panel');
+  const swarmDir = path.join(dir, '.swarm');
+  fs.mkdirSync(swarmDir);
+  fs.writeFileSync(path.join(swarmDir, 'panel.json'), '{"version":');
+  assert.equal(writePanelSnapshot(swarmDir, panelSnapshot(RUN, 1)), true);
+  assert.equal(readPanelSnapshot(dir, 10).status, RUN.status);
+});
+
 test('a run that finished long ago leaves the panel', () => {
   const dir = tmpDir('swarm-panel-old');
   fs.mkdirSync(path.join(dir, '.swarm'));
