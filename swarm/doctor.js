@@ -1,0 +1,89 @@
+// @ts-check
+/** `superswarm doctor`: check what a swarm run needs, one line per check. */
+import { execFileSync } from 'node:child_process';
+import { createOpenCodeRunner } from './node/runner-opencode.js';
+import { runningBroker } from './broker/process.js';
+
+const ROSTER = ['implementer', 'implementer-deep', 'task-reviewer', 're-reviewer', 'code-reviewer'];
+
+/** @param {string} v @returns {number[]} */
+const parts = (v) => v.replace(/^v/, '').split('.').map(Number);
+/** @param {number[]} a @param {number[]} b */
+const atLeast = (a, b) => {
+  for (let i = 0; i < b.length; i += 1) {
+    if ((a[i] ?? 0) !== b[i]) return (a[i] ?? 0) > b[i];
+  }
+  return true;
+};
+
+/**
+ * @param {{ repoRoot: string | null, settings: any }} o
+ * @returns {Promise<{ name: string, ok: boolean, detail: string }[]>}
+ */
+export const runDoctor = async ({ repoRoot, settings }) => {
+  const checks = [];
+  /** @param {string} name @param {boolean} ok @param {string} detail */
+  const add = (name, ok, detail) => checks.push({ name, ok, detail });
+
+  add(
+    'node',
+    atLeast(parts(process.version), [22, 13]),
+    `${process.version} (needs 22.13 or later)`,
+  );
+  try {
+    const v = execFileSync('git', ['--version'], { encoding: 'utf8' }).trim();
+    add('git', atLeast(parts(v.split(' ')[2] ?? '0'), [2, 38]), `${v} (needs 2.38 or later)`);
+  } catch {
+    add('git', false, 'git is not on PATH');
+  }
+  add('repository', Boolean(repoRoot), repoRoot ?? 'not inside a git repository');
+  const swarm = settings.swarm;
+  add(
+    'swarm.enabled',
+    swarm.enabled,
+    swarm.enabled ? 'on' : 'off (superagent.json, or the solo preset)',
+  );
+  add(
+    'swarm.verify',
+    true,
+    swarm.verify ? `"${swarm.verify}"` : 'not set: only per-task **Verify:** lines run',
+  );
+
+  if (swarm.runner !== 'opencode') {
+    add('runner', true, `test runner module ${swarm.runner}`);
+  } else if (!swarm.opencode.url) {
+    add(
+      'opencode',
+      false,
+      'swarm.opencode.url is not set: run `opencode serve` and set it (docs/swarm.md)',
+    );
+  } else {
+    try {
+      const runner = createOpenCodeRunner({
+        url: swarm.opencode.url,
+        headers: swarm.opencode.headers,
+      });
+      const agents = await runner.listAgents(repoRoot ?? process.cwd());
+      const prefix = settings.agents?.prefix ?? '';
+      const missing = ROSTER.map((a) => `${prefix}${a}`).filter((a) => !agents.includes(a));
+      add(
+        'opencode',
+        missing.length === 0,
+        missing.length
+          ? `reachable, but missing agents: ${missing.join(', ')}`
+          : `${swarm.opencode.url}: roster present`,
+      );
+    } catch (error) {
+      add('opencode', false, `${swarm.opencode.url}: ${/** @type {Error} */ (error).message}`);
+    }
+  }
+  if (repoRoot) {
+    const info = await runningBroker(repoRoot);
+    add(
+      'broker',
+      true,
+      info ? `running (pid ${info.pid}, port ${info.port})` : 'not running; starts on demand',
+    );
+  }
+  return checks;
+};
