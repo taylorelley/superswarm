@@ -107,7 +107,10 @@ export const createIntegrator = ({
 
   /** @param {string} dir */
   const conflictedFiles = async (dir) =>
-    (await gitOut(dir, ['diff', '--name-only', '--diff-filter=U'])).split('\n').filter(Boolean);
+    // -z: paths come out literally, not C-quoted (as non-ASCII names would be).
+    (await git(dir, ['diff', '-z', '--name-only', '--diff-filter=U'])).stdout
+      .split('\0')
+      .filter(Boolean);
 
   /** @param {any} task */
   const mergeTask = async (task) => {
@@ -257,9 +260,9 @@ export const createIntegrator = ({
         // A clean merge can still bring back an older contract (the epic kept
         // a version the run branch has since replaced): restore the run's.
         const kept = (
-          await gitOut(exchange, ['ls-tree', '-r', '--name-only', runTip, '--', ...contracts])
-        )
-          .split('\n')
+          await git(exchange, ['ls-tree', '-r', '-z', '--name-only', runTip, '--', ...contracts])
+        ).stdout
+          .split('\0')
           .filter(Boolean);
         if (kept.length) {
           await git(dir, ['checkout', runTip, '--', ...kept]);
@@ -300,8 +303,9 @@ export const createIntegrator = ({
 
   /**
    * Commit an approved contract change on the run branch and on each epic
-   * still planning or executing (tasks never write contracts, so the same
-   * files on top of each tip is exact), check every tree, then move them all.
+   * still planning or executing, or escalated before it had tasks. Tasks
+   * never write contracts, so the same files on top of each tip is exact.
+   * Check every tree, then move them all.
    * Epics in their final review meet the change when they integrate.
    * @param {any} run
    */
@@ -336,7 +340,11 @@ export const createIntegrator = ({
     /** @type {Record<string, string>} */
     const epicTips = {};
     for (const epic of store.all(
-      "SELECT * FROM epics WHERE run_id = ? AND status IN ('PLANNING', 'EXECUTING') ORDER BY slug",
+      // An escalated epic with no tasks yet is retried by planning again from
+      // its tip, so that tip takes the change too.
+      `SELECT * FROM epics e WHERE run_id = ? AND (status IN ('PLANNING', 'EXECUTING')
+         OR (status = 'ESCALATED' AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.epic_id = e.id)))
+       ORDER BY slug`,
       run.id,
     )) {
       const ref = `refs/heads/${epic.branch}`;

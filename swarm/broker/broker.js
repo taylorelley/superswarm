@@ -344,9 +344,11 @@ export const createBroker = async ({
     },
     /** @param {string} runId */
     cancel: async (runId) => {
+      // Resolve "latest" now: a run started while this waits is not the target.
+      const id = latest(runId);
       // Never between the merge queue moving a run's refs and recording it.
       await integrator.quiesce();
-      return scheduler.cancelRun(latest(runId));
+      return scheduler.cancelRun(id);
     },
     /** @param {string} id a task or epic id */
     retry: async (id) => {

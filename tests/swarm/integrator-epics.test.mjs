@@ -54,6 +54,8 @@ const setup = async (
     extra = [],
     verifySem = null,
     onPublish = () => {},
+    contract = 'contract.txt',
+    unplanned = [],
   } = {},
 ) => {
   const repo = await makeRepo();
@@ -63,7 +65,7 @@ const setup = async (
   const runSha = await commitFiles({
     repo: exchange,
     parent: baseSha,
-    files: [{ path: 'contract.txt', content: 'v1\n' }],
+    files: [{ path: contract, content: 'v1\n' }],
     message: 'superswarm: contracts',
   });
   await createRunRefs({ exchange, runId: 'r1', baseSha, runSha });
@@ -81,11 +83,12 @@ const setup = async (
     runSha,
     runPlan: {
       title: 'Run',
-      contracts: [{ path: 'contract.txt', content: 'v1\n' }],
+      contracts: [{ path: contract, content: 'v1\n' }],
       epics: [
         epic('core', [], ['core/**'], coreVerify),
         epic('api', ['core'], ['api/**'], apiVerify),
         ...extra.map((slug) => epic(slug, [], [`${slug}/**`])),
+        ...unplanned.map((slug) => epic(slug, [], [`${slug}/**`])),
       ],
     },
     epicPlans: {
@@ -402,6 +405,32 @@ test('a cancel that arrives while a contract change moves the refs waits for it 
     .map((e) => e.type);
   assert.equal(types[0], 'CONTRACT_CHANGED', 'recorded before the cancel');
   assert.equal(s.store.get('SELECT status FROM runs').status, 'CANCELLED');
+});
+
+test('a contract whose name git would quote is restored on a clean merge', async () => {
+  const s = await setup({}, { extra: ['docs'], contract: 'café.txt' });
+  await s.approve('docs', { 'docs/a.txt': 'd\n' });
+  await s.integrator.kick();
+  s.finalReview('docs');
+  await s.integrator.kick();
+  await s.approve('core', { 'core/a.txt': 'a\n' });
+  await s.integrator.kick();
+  s.finalReview('core');
+  await s.integrator.kick();
+  assert.equal(s.epicRow('core').status, 'INTEGRATED', s.epicRow('core').reason);
+});
+
+test('an epic escalated before it had tasks takes a contract change, so a retry plans on it', async () => {
+  const s = await setup({}, { ...ADJUDICATE, unplanned: ['ops'] });
+  const ops = s.epicRow('ops');
+  assert.equal(ops.status, 'PLANNING');
+  s.store.run("UPDATE epics SET status = 'ESCALATED' WHERE id = ?", ops.id);
+  approveChange(s, 'v2\n');
+  await s.integrator.kick();
+  const tip = s.epicRow('ops').tip_sha;
+  assert.notEqual(tip, ops.tip_sha);
+  assert.equal(await gitOut(s.exchange, ['show', `${tip}:contract.txt`]), 'v2');
+  assert.equal(await s.ref(epicBranch('r1', 'ops')), tip);
 });
 
 test('a final fix that touches a contract is refused by the broker', async () => {
