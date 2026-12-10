@@ -101,3 +101,25 @@ test('isThreePartRuling accepts em dashes and plain dashes', () => {
   assert.ok(isThreePartRuling('a - b - c'));
   assert.ok(!isThreePartRuling('a — b'));
 });
+
+test('a task verify command must be a string or null', () => {
+  assert.deepEqual(
+    leadDecisionProblems({ decision: 'revise_task', ruling: 'r', brief: 'b', verify: 5 }),
+    ['"verify" must be a string or null'],
+  );
+  assert.deepEqual(
+    leadDecisionProblems({ decision: 'revise_task', ruling: 'r', brief: 'b', verify: null }),
+    [],
+  );
+  assert.deepEqual(
+    leadDecisionProblems({
+      decision: 'split_task',
+      ruling: 'r',
+      tasks: [
+        { title: 'a', brief: 'b', files: ['src/a.js'], verify: ['x'] },
+        { title: 'c', brief: 'd', files: ['src/c.js'], verify: 'npm test' },
+      ],
+    }),
+    ['tasks[0].verify must be a string or null'],
+  );
+});

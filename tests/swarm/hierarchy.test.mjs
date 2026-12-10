@@ -629,3 +629,24 @@ test('a human retry in a run over budget resets the task but leaves the run paus
   assert.equal(h.store.get('SELECT status FROM runs').status, 'EXECUTING');
   assert.equal(h.leaseOne('IMPLEMENT').taskId, t.id);
 });
+
+test('the architect approve ruling is recorded only once its checks pass, with epic and escalation', () => {
+  const ask = (files) => {
+    const h = setup();
+    h.finish(h.leaseOne('IMPLEMENT'), { outcome: 'blocked', report: 'x' });
+    h.finish(h.leaseOne('ADJUDICATE'), {
+      outcome: 'decided',
+      decision: { decision: 'contract_change', request: 'r', ruling: 'r' },
+    });
+    h.finish(h.leaseOne('ARCHITECT_DECISION'), {
+      outcome: 'decided',
+      decision: { decision: 'approve', files, ruling: 'r' },
+    });
+    return h.events('RULING').filter((e) => e.payload.by === 'architect');
+  };
+  assert.deepEqual(ask([{ path: 'src/other.js', content: '' }]), [], 'refused: no approve ruling');
+  const [ok] = ask([{ path: 'src/contract.js', content: 'z' }]);
+  assert.equal(ok.payload.decision, 'approve');
+  assert.equal(ok.payload.epic, 'cli');
+  assert.match(ok.payload.escalation, /waiting for the architect/);
+});

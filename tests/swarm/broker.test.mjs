@@ -195,3 +195,26 @@ test('budget amounts must be finite numbers of at least zero', async (t) => {
     assert.match(r.body.error, /budget/);
   }
 });
+
+test('a configured swarm.budget that is not a number of at least 0 refuses to start', async (t) => {
+  for (const budget of [{ usd: '20' }, { usd: -1 }, { tokens: 'lots' }, { tokens: NaN }]) {
+    const repo = await makeRepo();
+    writeFile(repo, 'docs/plan.md', PLAN);
+    await commitAll(repo, 'plan');
+    const settings = resolveSettings({
+      projectFile: { swarm: { budget, home: tmpDir('swarm-home') } },
+    });
+    const broker = await createBroker({
+      repoRoot: repo,
+      settings,
+      runnerFactory: createRunner,
+      tickMs: 50,
+    });
+    t.after(() => broker.stop());
+    await assert.rejects(
+      broker.startRun({ planPath: 'docs/plan.md' }),
+      (e) => e.status === 400 && /swarm\.budget/.test(e.message),
+      JSON.stringify(budget),
+    );
+  }
+});

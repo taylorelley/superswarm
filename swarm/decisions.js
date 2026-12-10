@@ -52,6 +52,8 @@ export const extractBlock = (text, name) => {
 };
 
 const isText = (/** @type {unknown} */ v) => typeof v === 'string' && v.trim().length > 0;
+const isVerify = (/** @type {unknown} */ v) =>
+  v === undefined || v === null || typeof v === 'string';
 const isPathList = (/** @type {unknown} */ v) =>
   Array.isArray(v) && v.length > 0 && v.every((p) => isText(p) && !/^\/|(^|\/)\.\.(\/|$)/.test(p));
 
@@ -80,6 +82,7 @@ export const leadDecisionProblems = (d) => {
       if (!isText(d.brief)) problems.push('"brief" is required: the full new task brief');
       if (d.files !== undefined && !isPathList(d.files))
         problems.push('"files" must be a non-empty list of relative paths');
+      if (!isVerify(d.verify)) problems.push('"verify" must be a string or null');
       break;
     case 'split_task':
       if (!Array.isArray(d.tasks) || d.tasks.length < 2 || d.tasks.length > MAX_SPLIT) {
@@ -91,6 +94,7 @@ export const leadDecisionProblems = (d) => {
         if (!isText(t?.brief)) problems.push(`tasks[${i}].brief is required`);
         if (!isPathList(t?.files))
           problems.push(`tasks[${i}].files must be a non-empty list of relative paths`);
+        if (!isVerify(t?.verify)) problems.push(`tasks[${i}].verify must be a string or null`);
       });
       break;
     case 'accept':

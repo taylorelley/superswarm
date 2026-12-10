@@ -208,11 +208,11 @@ export const createBroker = async ({
    * Every amount is absent, null, or a finite number of at least zero.
    * @param {Record<string, unknown>} amounts
    */
-  const checkAmounts = (amounts) => {
+  const checkAmounts = (amounts, label = 'budget ') => {
     for (const [name, v] of Object.entries(amounts)) {
       if (v === undefined || v === null) continue;
       if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) {
-        throw Object.assign(new Error(`budget ${name} must be a number of at least 0`), {
+        throw Object.assign(new Error(`${label}${name} must be a number of at least 0`), {
           status: 400,
         });
       }
@@ -247,6 +247,8 @@ export const createBroker = async ({
 
   /** @param {{ planPath: string, budget?: { usd?: number | null, tokens?: number | null } }} o */
   const startRun = async ({ planPath, budget = {} }) => {
+    // A cap that is not a number would leave the run silently uncapped: fail closed.
+    checkAmounts({ usd: swarm.budget?.usd, tokens: swarm.budget?.tokens }, 'swarm.budget.');
     checkAmounts({ usd: budget?.usd, tokens: budget?.tokens });
     const abs = insideRepo(planPath);
     const { runPlan, epicPlans, flat } = readPlan(abs);

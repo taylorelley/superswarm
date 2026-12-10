@@ -462,14 +462,18 @@ const onArchitect = (store, at, job, r) => {
     return;
   }
   const run = getRun(store, task.run_id);
-  emit(store, at, task.run_id, 'TASK', task.id, 'RULING', {
-    by: 'architect',
-    task: task.n,
-    decision: d.decision,
-    ruling: d.ruling,
-    request: job.input.request,
-  });
+  const ruling = () =>
+    emit(store, at, task.run_id, 'TASK', task.id, 'RULING', {
+      by: 'architect',
+      task: task.n,
+      epic: job.input.epic?.slug,
+      decision: d.decision,
+      ruling: d.ruling,
+      escalation: task.reason,
+      request: job.input.request,
+    });
   if (d.decision === 'reject') {
+    ruling();
     human(`the architect rejected the contract change: ${firstLine(d.ruling)}`);
     return;
   }
@@ -485,6 +489,7 @@ const onArchitect = (store, at, job, r) => {
     human('another contract change is still being applied; retry this task after it lands');
     return;
   }
+  ruling();
   setRun(store, at, run.id, {
     pending_contract: JSON.stringify({
       jobId: job.id,
