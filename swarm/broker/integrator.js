@@ -14,7 +14,7 @@ import { git, gitOut, isAncestor } from '../git.js';
 import { casRef, casRefs, commitFiles, ensureRef } from '../exchange.js';
 import { scopeGuard, runCheckTwice } from '../gate.js';
 import { runSetup } from '../setup.js';
-import { getEpic, runContracts } from '../records.js';
+import { finalFixGlobs, getEpic, runContracts } from '../records.js';
 import {
   applyMergeResult,
   applyIntegrateResult,
@@ -184,6 +184,21 @@ export const createIntegrator = ({
         applyIntegrateResult(store, now(), epic.id, {
           ok: false,
           output: 'the final fix does not build on the epic branch',
+        });
+        return;
+      }
+      const scope = await scopeGuard({
+        cwd: exchange,
+        base: tip,
+        head: epic.final_head,
+        writeGlobs: finalFixGlobs(store, epic.id),
+        protectedGlobs: [...settings.protected, ...runContracts(store, run.id)],
+        maxChangedFiles: settings.maxChangedFiles,
+      });
+      if (!scope.ok) {
+        applyIntegrateResult(store, now(), epic.id, {
+          ok: false,
+          output: `scope: ${scope.violations.join('; ')}`,
         });
         return;
       }

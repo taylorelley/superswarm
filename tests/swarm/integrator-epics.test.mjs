@@ -318,3 +318,25 @@ test('a second contract change meets an epic in final review: its integration ke
   assert.equal(await gitOut(s.exchange, ['show', `${runTip}:contract.txt`]), 'v3');
   assert.equal(await gitOut(s.exchange, ['show', `${runTip}:core/a.txt`]), 'a');
 });
+
+test('a final fix that touches a contract is refused by the broker', async () => {
+  const s = await setup();
+  await s.approve('core', { 'core/a.txt': 'a\n' });
+  await s.integrator.kick();
+  const e = s.epicRow('core');
+  const review = s.take((j) => j.kind === 'FINAL_REVIEW' && j.epicId === e.id);
+  s.scheduler.complete('local', review.id, review.epoch, { outcome: 'changes', findings: 'thin' });
+  const fix = s.take((j) => j.kind === 'FINAL_FIX' && j.epicId === e.id);
+  const sneaky = await s.commitOn(fix.input.startSha, {
+    'core/a.txt': 'a2\n',
+    'contract.txt': 'v9\n',
+  });
+  s.scheduler.complete('local', fix.id, fix.epoch, { outcome: 'done', headSha: sneaky });
+  const again = s.take((j) => j.kind === 'FINAL_REVIEW' && j.epicId === e.id);
+  s.scheduler.complete('local', again.id, again.epoch, { outcome: 'approve' });
+  await s.integrator.kick();
+  assert.equal(s.epicRow('core').status, 'ESCALATED');
+  assert.equal(await s.ref(epicBranch('r1', 'core')), e.tip_sha, 'the epic branch did not move');
+  const runTip = await s.ref(runBranch('r1'));
+  assert.equal(await gitOut(s.exchange, ['show', `${runTip}:contract.txt`]), 'v1');
+});

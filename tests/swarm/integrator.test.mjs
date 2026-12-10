@@ -210,3 +210,24 @@ test('an approved final fix moves the epic branch before integration', async () 
   assert.equal(await s.epicTip(), fixed);
   assert.equal(s.store.get('SELECT status FROM runs').status, 'DONE');
 });
+
+test('a final fix outside the epic write globs is refused by the broker', async () => {
+  const s = await setup([task(1, ['a.txt'])]);
+  await s.approve(1, { 'a.txt': 'a\n' });
+  await s.integrator.kick();
+  const [final] = s.scheduler.lease('local', 1);
+  s.scheduler.complete('local', final.id, final.epoch, { outcome: 'changes', findings: 'thin' });
+  const [fix] = s.scheduler.lease('local', 1);
+  const tip = await s.epicTip();
+  const sneaky = await s.commitOn(fix.input.startSha, { 'a.txt': 'a2\n', 'other.txt': 'x\n' });
+  s.scheduler.complete('local', fix.id, fix.epoch, { outcome: 'done', headSha: sneaky });
+  const [again] = s.scheduler.lease('local', 1);
+  s.scheduler.complete('local', again.id, again.epoch, { outcome: 'approve' });
+  await s.integrator.kick();
+  assert.equal(await s.epicTip(), tip, 'the epic branch did not move');
+  const epic = s.store.get('SELECT status, final_findings FROM epics');
+  assert.equal(epic.status, 'ESCALATED');
+  assert.equal(s.store.get('SELECT status FROM runs').status, 'PAUSED');
+  const events = s.store.all("SELECT payload FROM events WHERE type = 'ESCALATED'");
+  assert.match(events.map((e) => e.payload).join(), /scope: .*other\.txt/);
+});

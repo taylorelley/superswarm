@@ -116,6 +116,19 @@ export const readJob = (/** @type {any} */ row) =>
 export const runContracts = (store, runId) =>
   store.all('SELECT glob FROM contracts WHERE run_id = ? ORDER BY glob', runId).map((r) => r.glob);
 
+/**
+ * What a final fix may write: the union of the write globs of the epic's
+ * merged tasks.
+ * @param {Store} store @param {string} epicId
+ */
+export const finalFixGlobs = (store, epicId) => [
+  ...new Set(
+    store
+      .all("SELECT write_globs FROM tasks WHERE epic_id = ? AND status = 'MERGED'", epicId)
+      .flatMap((t) => JSON.parse(t.write_globs)),
+  ),
+];
+
 /** The run's policy, fixed when it started. @param {Store} store @param {string} runId */
 export const runOptions = (store, runId) => ({
   adjudicate: false,

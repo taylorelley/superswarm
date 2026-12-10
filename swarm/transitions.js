@@ -18,6 +18,7 @@ import {
   JUDGMENT_PRIORITY,
   EPIC_WEIGHT,
   emit,
+  finalFixGlobs,
   insertJob,
   setTask,
   setEpic,
@@ -157,13 +158,7 @@ const onFinalReview = (store, at, job, r) => {
     setEpic(store, at, epic.id, { status: 'INTEGRATING' });
     return;
   }
-  const writeGlobs = [
-    ...new Set(
-      store
-        .all("SELECT write_globs FROM tasks WHERE epic_id = ? AND status = 'MERGED'", epic.id)
-        .flatMap((t) => JSON.parse(t.write_globs)),
-    ),
-  ];
+  const writeGlobs = finalFixGlobs(store, epic.id);
   setEpic(store, at, epic.id, { status: 'FINAL_FIX', final_findings: r.findings });
   insertJob(store, at, {
     runId: epic.run_id,
