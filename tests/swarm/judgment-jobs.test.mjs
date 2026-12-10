@@ -179,7 +179,7 @@ test('ADJUDICATE reads the packet and returns a valid decision', async () => {
   assert.equal(r.outcome, 'decided');
 });
 
-test('ADJUDICATE retries an unreadable decision once, then fails the job', async () => {
+test('ADJUDICATE retries an unreadable decision once, then returns no decision', async () => {
   const { base, ctx } = await setup();
   const second = createFakeRunner((req, n) =>
     n === 0 ? 'I think revise.' : decision({ decision: 'abort_epic', reason: 'no' }),
@@ -189,11 +189,14 @@ test('ADJUDICATE retries an unreadable decision once, then fails the job', async
   assert.match(second.calls[1].prompt, /could not read your decision:\n\n- no <<<SWARM-DECISION/);
   assert.equal(second.calls[1].sessionID, 'ses_fake_1');
 
+  // Two bad answers are the agent's failure, not the infrastructure's: the
+  // job ends decided with no decision, and the broker hands it to a human.
   const never = createFakeRunner(() => decision({ decision: 'accept', ruling: 'fine' }));
-  await assert.rejects(
-    runJob(adjudicateJob(base), ctx(never)),
-    /the lead gave no valid decision: an accept/,
-  );
+  const bad = await runJob(adjudicateJob(base), ctx(never));
+  assert.equal(bad.outcome, 'decided');
+  assert.equal(bad.decision, null);
+  assert.match(bad.problems[0], /no valid decision after a retry: an accept/);
+  assert.equal(never.calls.length, 2);
 });
 
 test('ARCHITECT_DECISION shows the current contracts and returns the ruling', async () => {
@@ -314,14 +317,11 @@ test('a write job passes when the epic verify command passes', async () => {
 test('a judgment job that fails after spending carries its usage on the error', async () => {
   const { base, ctx } = await setup();
   const never = createFakeRunner(() => decision({ decision: 'accept', ruling: 'fine' }));
-  await assert.rejects(runJob(adjudicateJob(base), ctx(never)), (e) => {
-    assert.match(e.message, /no valid decision/);
-    assert.equal(e.usage.inputTokens, 20, 'both turns are counted');
-    assert.equal(e.usage.outputTokens, 10);
-    assert.ok(Math.abs(e.usage.costUsd - 0.02) < 1e-9);
-    assert.equal(e.usage.model, 'fake/model');
-    return true;
-  });
+  const bad = await runJob(adjudicateJob(base), ctx(never));
+  assert.equal(bad.usage.inputTokens, 20, 'both turns are counted');
+  assert.equal(bad.usage.outputTokens, 10);
+  assert.ok(Math.abs(bad.usage.costUsd - 0.02) < 1e-9);
+  assert.equal(bad.usage.model, 'fake/model');
   const noVerdict = createFakeRunner((req) =>
     req.agent === 'pre-plan-reviewer' ? 'Hmm, no verdict.' : plan('src/core/model.js'),
   );

@@ -121,6 +121,7 @@ export const renderRulings = (run) => {
     if (p.escalation) lines.push(`    after: ${p.escalation}`);
     if (p.request) lines.push(`    request: ${p.request}`);
     if (p.into) lines.push(`    into: ${p.into.join('; ')}`);
+    if (p.findings) lines.push(`    findings: ${p.findings}`);
   }
   return lines.join('\n');
 };

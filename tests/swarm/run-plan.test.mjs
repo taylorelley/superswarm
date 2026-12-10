@@ -201,3 +201,24 @@ test('checkEpicPlan rejects a task glob wider than the epic glob', () => {
     "Task 1 names src/core/**, outside this epic's paths (src/core/*)",
   ]);
 });
+
+test('a CRLF run plan parses the same as an LF one', () => {
+  const crlf = RUN_PLAN.replace(/\n/g, '\r\n');
+  assert.equal(isRunPlan(crlf), true);
+  assert.deepEqual(parseRunPlan(crlf), parseRunPlan(RUN_PLAN));
+});
+
+test('"none" cannot name an epic; repeated dependencies count once', () => {
+  bad(`# P\n\n## Epics\n\n${epic('none', '—', '`src/a/**`')}`, /"none" cannot name an epic/);
+  const plan = parseRunPlan(
+    `# P\n\n## Epics\n\n${epic('core', '—', '`src/a/**`')}\n${epic('api', 'core, `core`', '`src/b/**`')}\n${epic('cli', 'None', '`src/c/**`')}`,
+  );
+  assert.deepEqual(
+    plan.epics.map((e) => [e.slug, e.deps]),
+    [
+      ['core', []],
+      ['api', ['core']],
+      ['cli', []],
+    ],
+  );
+});

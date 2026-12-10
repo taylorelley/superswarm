@@ -554,7 +554,8 @@ const requestMarkdown = (input, dir) =>
 /**
  * ADJUDICATE and ARCHITECT_DECISION: one read-only session that ends in a
  * decision block. One retry in the same session if the block is unreadable;
- * after that the job fails, and the broker retries it like any infra failure.
+ * after that the job still ends as decided, with no decision, and the broker
+ * hands the task to a human (an agent's bad answer is not an infra failure).
  * @param {any} job @param {JobContext} ctx @param {AbortSignal} [signal]
  */
 const runDecisionJob = async (job, ctx, signal) => {
@@ -581,7 +582,15 @@ const runDecisionJob = async (job, ctx, signal) => {
       );
       parsed = parseDecision(reply.text, who);
     }
-    if (!parsed.ok) throw new Error(`the ${who} gave no valid decision: ${parsed.problems[0]}`);
+    if (!parsed.ok) {
+      return {
+        outcome: 'decided',
+        decision: null,
+        problems: [`no valid decision after a retry: ${parsed.problems[0]}`],
+        sessionID: reply.sessionID,
+        usage: session.usage,
+      };
+    }
     return {
       outcome: 'decided',
       decision: parsed.decision,

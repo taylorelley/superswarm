@@ -237,12 +237,7 @@ export const main = async (argv) => {
       }
     }
     case 'rulings': {
-      const status = await callBroker(await broker(), 'GET', '/api/status');
-      const r =
-        run === 'latest'
-          ? status.runs[0]
-          : status.runs.find((/** @type {any} */ x) => x.id === run);
-      if (!r) throw new Error(`no run ${run}`);
+      const r = await callBroker(await broker(), 'GET', `/api/runs/${encodeURIComponent(run)}`);
       console.log(flags.json ? JSON.stringify(r.rulings, null, 2) : renderRulings(r));
       return 0;
     }
@@ -275,9 +270,11 @@ export const main = async (argv) => {
       console.log(
         command === 'sync'
           ? `branch ${r.branch} updated in your repository`
-          : r.ok
-            ? `${command}d`
-            : `nothing to ${command}`,
+          : r.ok === 'raised'
+            ? 'budget raised (the run was already running)'
+            : r.ok
+              ? `${command}d`
+              : `nothing to ${command}`,
       );
       return 0;
     }

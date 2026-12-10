@@ -194,13 +194,17 @@ export const createBroker = async ({
    * @param {string} p
    */
   const insideRepo = (p) => {
+    const outside = (/** @type {string} */ root, /** @type {string} */ target) => {
+      const rel = path.relative(root, target);
+      return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+    };
+    const refuse = () =>
+      Object.assign(new Error(`plan path ${p} must be inside the repository`), { status: 400 });
     const abs = path.resolve(repoRoot, p);
-    const rel = path.relative(repoRoot, abs);
-    if (path.isAbsolute(p) || rel.startsWith('..') || path.isAbsolute(rel)) {
-      throw Object.assign(new Error(`plan path ${p} must be inside the repository`), {
-        status: 400,
-      });
-    }
+    if (path.isAbsolute(p) || outside(repoRoot, abs)) throw refuse();
+    // A symlink inside the repository must not lead out of it.
+    if (fs.existsSync(abs) && outside(fs.realpathSync(repoRoot), fs.realpathSync(abs)))
+      throw refuse();
     return abs;
   };
 
@@ -322,6 +326,12 @@ export const createBroker = async ({
       nodes: store.all('SELECT id, name, status, max_agent_jobs, last_seen_at FROM nodes'),
       activeJobs: daemon?.activeCount() ?? 0,
     }),
+    /** One run's status, however old. @param {string} runId */
+    run: (runId) => {
+      const r = scheduler.status(latest(runId))[0];
+      if (!r) throw Object.assign(new Error(`no run ${runId}`), { status: 404 });
+      return r;
+    },
     /** @param {string} runId */
     pause: (runId) => scheduler.pauseRun(latest(runId)),
     /** @param {string} runId @param {{ addUsd?: number, addTokens?: number }} [raise] */

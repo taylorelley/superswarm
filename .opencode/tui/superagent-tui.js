@@ -42,7 +42,12 @@ import path from 'path';
 import { ROSTER } from '../lib/roster.js';
 import { renderPanel, panelTheme, MAX_AGENT_ROWS, MAX_DISPATCH_ROWS } from '../lib/tui-panel.js';
 import { snapshotPath, readSnapshot, sessionRecords, readVersion } from '../lib/tui-snapshot.js';
-import { panelSnapshotPath, readPanelSnapshot, swarmPanelRows } from '../../swarm/panel.js';
+import {
+  panelExpired,
+  panelSnapshotPath,
+  readPanelSnapshot,
+  swarmPanelRows,
+} from '../../swarm/panel.js';
 import {
   sessionData,
   mainActivity,
@@ -367,6 +372,10 @@ const setup = async (context, deps = {}) => {
     if (nextSwarm !== swarmStamp) {
       swarmStamp = nextSwarm;
       swarm = nextSwarm > 0 ? readPanelSnapshot(directory) : null;
+      bump();
+    } else if (panelExpired(swarm)) {
+      // A finished run leaves the panel after its time, with no file change.
+      swarm = null;
       bump();
     }
     if (mtime === stamp && nextConfig === configStamp) {

@@ -68,7 +68,7 @@ once the package is installed.
 | `status [--json] [--all]` | The latest run (or all): each epic and task's state, running jobs, escalations, spend. |
 | `wait [run] [--timeout s]` | Block until the run is done (exit 0), paused, failed or cancelled (exit 1). |
 | `pause` / `cancel [run]` | Stop leasing new jobs / abandon the run. Merged work stays on the run branch. |
-| `resume [run] [--budget-usd +N] [--budget-tokens +N]` | Start leasing again, first raising the budget. Refused while the run is over budget. |
+| `resume [run] [--budget-usd +N] [--budget-tokens +N]` | Start leasing again, first raising the budget. Refused while the run is over budget. On a run that is still running it only raises the budget. |
 | `rulings [run] [--json]` | Every decision the leads and the architect made, with what led to it. |
 | `stack [run] [--json]` | One branch per integrated epic, for stacked PRs (below). |
 | `retry <task-or-epic-id>` | Run an escalated task again from scratch, or an escalated epic from its final review (or from planning, if it never got a task plan). An epic the lead aborted cannot be retried: cancel the run and start a new one. Does not un-pause a run that is over its budget. |
@@ -108,6 +108,9 @@ What the epic delivers.
 **Writes:** `src/api/**`
 **Plan:** `docs/superagent/plans/invoice-api.md`
 ````
+
+`**Depends on:**` lists epic slugs separated by commas; `—` or `none` means
+none, so `none` cannot be an epic's slug.
 
 When the run starts, the broker commits the contracts on top of your last
 commit; that commit is the start of `swarm/<run>`. Then:

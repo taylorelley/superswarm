@@ -171,5 +171,14 @@ export const MIGRATIONS = /** @type {Record<number, string[]>} */ ({
     'ALTER TABLE runs ADD COLUMN budget_warned INTEGER NOT NULL DEFAULT 0',
     // Per-run policy fixed at start: { adjudicate, maxAdjudications }.
     "ALTER TABLE runs ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}'",
+    // Phase 1 recorded where each epic integrated only in its INTEGRATED event.
+    `UPDATE epics SET
+       run_sha = (SELECT json_extract(payload, '$.runSha') FROM events
+                  WHERE entity = 'EPIC' AND entity_id = epics.id AND type = 'INTEGRATED'
+                  ORDER BY seq DESC LIMIT 1),
+       integrated_at = (SELECT at FROM events
+                        WHERE entity = 'EPIC' AND entity_id = epics.id AND type = 'INTEGRATED'
+                        ORDER BY seq DESC LIMIT 1)
+     WHERE status = 'INTEGRATED' AND run_sha IS NULL`,
   ],
 });

@@ -650,3 +650,111 @@ test('the architect approve ruling is recorded only once its checks pass, with e
   assert.equal(ok.payload.epic, 'cli');
   assert.match(ok.payload.escalation, /waiting for the architect/);
 });
+
+test('a zero budget pauses the run before anything is leased', () => {
+  const h = setup({ budget: { usd: 0 } });
+  const run = h.store.get('SELECT * FROM runs');
+  assert.equal(run.status, 'PAUSED');
+  assert.match(run.reason, /^budget:/);
+  assert.deepEqual(h.s.lease('local', 10), []);
+  assert.equal(h.s.resumeRun('r1', { addUsd: 1 }), true);
+  assert.ok(h.s.lease('local', 10).length > 0);
+});
+
+test('resume raises a running run budget and leaves a finished run alone', () => {
+  const h = setup({ budget: { usd: 5 } });
+  assert.equal(h.s.resumeRun('r1'), false, 'nothing to resume');
+  assert.equal(h.s.resumeRun('r1', { addUsd: 1 }), 'raised');
+  assert.equal(JSON.parse(h.store.get('SELECT budget_json FROM runs').budget_json).usd, 6);
+  h.s.cancelRun('r1');
+  assert.equal(h.s.resumeRun('r1', { addUsd: 1 }), false);
+  assert.equal(JSON.parse(h.store.get('SELECT budget_json FROM runs').budget_json).usd, 6);
+});
+
+test('a planning job starts from the epic tip as it is when leased', () => {
+  const h = setup();
+  const core = h.epicRow('core');
+  h.store.run('UPDATE epics SET tip_sha = ? WHERE id = ?', SHA('m'), core.id);
+  assert.equal(h.leaseOne('PLAN_EPIC', (j) => j.epicId === core.id).input.startSha, SHA('m'));
+});
+
+/** Take cli task 1 through the lead's contract_change to the architect's job. */
+const toArchitect = (h) => {
+  h.finish(h.leaseOne('IMPLEMENT'), { outcome: 'blocked', report: 'needs a field' });
+  h.finish(h.leaseOne('ADJUDICATE'), {
+    outcome: 'decided',
+    decision: { decision: 'contract_change', request: 'Add a field.', ruling: 'gap' },
+  });
+  return h.leaseOne('ARCHITECT_DECISION');
+};
+const approve = { decision: 'approve', files: [{ path: 'src/contract.js', content: 'y\n' }] };
+
+test('a task waiting for its approved contract change cannot be retried', () => {
+  const h = setup();
+  h.finish(toArchitect(h), { outcome: 'decided', decision: { ...approve, ruling: 'ok' } });
+  const t1 = h.taskRow('cli', 1).id;
+  assert.throws(() => retryEntity(h.store, 5_000, t1), /waiting for its approved contract change/);
+  applyContractResult(h.store, 5_000, 'r1', { ok: false, output: 'checks failed' });
+  assert.equal(retryEntity(h.store, 6_000, t1).kind, 'task', 'a failed change can be retried');
+});
+
+test('an architect approval made against contracts that changed since goes to a human', () => {
+  const h = setup();
+  const arch = toArchitect(h);
+  assert.equal(arch.input.contractVersion, 0);
+  h.store.run(
+    "INSERT INTO events (run_id, entity, entity_id, type, payload, at) VALUES ('r1', 'RUN', 'r1', 'CONTRACT_CHANGED', '{}', 4000)",
+  );
+  h.finish(arch, { outcome: 'decided', decision: { ...approve, ruling: 'ok' } });
+  assert.equal(nextContractChange(h.store), undefined);
+  assert.match(h.taskRow('cli', 1).reason, /contracts changed while the architect was deciding/);
+});
+
+test('a decision the node could not read goes to a human with the reason', () => {
+  const h = setup();
+  h.finish(h.leaseOne('IMPLEMENT'), { outcome: 'blocked', report: 'stuck' });
+  h.finish(h.leaseOne('ADJUDICATE'), {
+    outcome: 'decided',
+    decision: null,
+    problems: ['no valid decision after a retry: no <<<SWARM-DECISION block'],
+  });
+  const t = h.taskRow('cli', 1);
+  assert.equal(t.status, 'ESCALATED');
+  assert.match(t.reason, /ruling was invalid: no valid decision after a retry/);
+  assert.equal(h.store.get("SELECT COUNT(*) AS c FROM jobs WHERE kind = 'ADJUDICATE'").c, 1);
+});
+
+test('accept goes to a human when another task now holds the same files', () => {
+  const h = setup({
+    epicPlans: {
+      cli: { title: 'CLI', tasks: [task(1, ['src/cli/a.js']), task(2, ['src/cli/a.js'])] },
+    },
+  });
+  // Either task may lease first; the other waits on its lock.
+  const first = h.leaseOne('IMPLEMENT', (j) => j.epicId === h.epicRow('cli').id);
+  const a = first.taskId;
+  const [b] = [1, 2].map((n) => h.taskRow('cli', n)).filter((t) => t.id !== a);
+  h.finish(first, { outcome: 'done', headSha: SHA('h'), sessionID: 's', report: 'r' });
+  for (let round = 0; round <= 5; round += 1) {
+    const review = h.leaseOne(
+      null,
+      (j) => j.taskId === a && ['REVIEW', 'RE_REVIEW'].includes(j.kind),
+    );
+    h.finish(review, { outcome: 'changes', findings: 'Important: naming' });
+    if (round < 5) {
+      h.finish(
+        h.leaseOne('FIX', (j) => j.taskId === a),
+        { outcome: 'done', headSha: SHA('h'), sessionID: 's', report: 'r' },
+      );
+    }
+  }
+  assert.equal(h.store.get('SELECT status FROM tasks WHERE id = ?', a).status, 'ESCALATED');
+  h.leaseOne('IMPLEMENT', (j) => j.taskId === b.id);
+  h.finish(h.leaseOne('ADJUDICATE'), {
+    outcome: 'decided',
+    decision: { decision: 'accept', ruling: 'a — b — c' },
+  });
+  const t = h.store.get('SELECT * FROM tasks WHERE id = ?', a);
+  assert.equal(t.status, 'ESCALATED');
+  assert.match(t.reason, new RegExp(`task ${b.n} now holds its files`));
+});

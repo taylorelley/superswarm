@@ -26,7 +26,7 @@ export const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** True when the plan has an `## Epics` section outside code fences. */
 export const isRunPlan = (/** @type {string} */ text) => {
   const fence = createFenceTracker();
-  for (const line of text.split('\n')) {
+  for (const line of text.split(/\r?\n/)) {
     if (!fence.step(line) && !fence.inFence && /^##\s+Epics\s*$/.test(line)) return true;
   }
   return false;
@@ -40,7 +40,7 @@ const backticked = (text) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1].tr
  * @returns {RunPlan}
  */
 export const parseRunPlan = (text) => {
-  const lines = text.split('\n');
+  const lines = text.split(/\r?\n/);
   const titleLine = lines.find((line) => /^#\s+/.test(line));
   const title = titleLine ? titleLine.replace(/^#\s+/, '').trim() : 'Untitled run plan';
 
@@ -112,10 +112,10 @@ export const parseRunPlan = (text) => {
       if (field) {
         const [, name, value] = field;
         if (name === 'Depends on') {
-          epic.deps = value
-            .split(/[,\s]+/)
-            .map((s) => s.replace(/`/g, '').trim())
-            .filter((s) => s && !/^[—–-]+$/.test(s) && s.toLowerCase() !== 'none');
+          const listed = value.replace(/`/g, '').trim();
+          epic.deps = /^(none|[—–-]+)?$/i.test(listed)
+            ? []
+            : [...new Set(listed.split(/[,\s]+/).filter(Boolean))];
         } else if (name === 'Writes') epic.writeGlobs = backticked(value);
         else if (name === 'Verify') epic.verify = backticked(value)[0] ?? null;
         else if (name === 'Plan') epic.planPath = backticked(value)[0] ?? null;
@@ -157,6 +157,9 @@ const validateRunPlan = (plan) => {
       throw new RunPlanError(
         `epic slug "${e.slug}" must be lowercase letters, digits and dashes (at most 40)`,
       );
+    }
+    if (e.slug === 'none') {
+      throw new RunPlanError('"none" cannot name an epic: **Depends on:** none means no epics');
     }
     if (slugs.has(e.slug)) throw new RunPlanError(`epic ${e.slug} appears twice`);
     slugs.add(e.slug);

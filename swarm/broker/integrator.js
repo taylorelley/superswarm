@@ -14,7 +14,7 @@ import { git, gitOut, isAncestor } from '../git.js';
 import { casRef, casRefs, commitFiles, ensureRef } from '../exchange.js';
 import { scopeGuard, runCheckTwice } from '../gate.js';
 import { runSetup } from '../setup.js';
-import { finalFixGlobs, getEpic, runContracts } from '../records.js';
+import { finalFixGlobs, getEpic, getRun, runContracts } from '../records.js';
 import {
   applyMergeResult,
   applyIntegrateResult,
@@ -233,9 +233,9 @@ export const createIntegrator = ({
         { allowFail: true },
       );
       let resolved = false;
+      const contracts = runContracts(store, run.id);
       if (merge.code !== 0) {
         const files = await conflictedFiles(dir);
-        const contracts = runContracts(store, run.id);
         if (files.length && files.every((f) => contracts.includes(f))) {
           // The run branch is authoritative for contracts: an epic past
           // EXECUTING missed a later change, so keep the run branch's version.
@@ -250,6 +250,22 @@ export const createIntegrator = ({
             output: files.length ? `merge conflict in ${files.join(', ')}` : merge.stderr,
           });
           return;
+        }
+      } else if (contracts.length) {
+        // A clean merge can still bring back an older contract (the epic kept
+        // a version the run branch has since replaced): restore the run's.
+        const kept = (
+          await gitOut(exchange, ['ls-tree', '-r', '--name-only', runTip, '--', ...contracts])
+        )
+          .split('\n')
+          .filter(Boolean);
+        if (kept.length) {
+          await git(dir, ['checkout', runTip, '--', ...kept]);
+          const same = await git(dir, ['diff', '--cached', '--quiet'], { allowFail: true });
+          if (same.code !== 0) {
+            await git(dir, ['commit', '-q', '--amend', '--no-edit']);
+            resolved = true;
+          }
         }
       }
       // The run branch had nothing else: the merged tree is the epic's verified tree.
@@ -334,6 +350,9 @@ export const createIntegrator = ({
       updates.push({ ref, newSha: sha, oldSha: found.code === 0 ? tip : null });
       epicTips[epic.id] = sha;
     }
+    // Cancelled while the checks ran: move nothing.
+    if (!['EXECUTING', 'PAUSED'].includes(getRun(store, run.id)?.status))
+      return fail('the run was cancelled before the change was published');
     if (!(await casRefs(exchange, updates)))
       return fail(`${run.run_branch} or an epic branch moved`);
     applyContractResult(store, now(), run.id, { ok: true, runSha, epicTips });

@@ -172,6 +172,29 @@ Goal.
   );
 });
 
+test('a plan path that is a symlink leading out of the repository is refused', async (t) => {
+  const { repo, broker } = await setup(t);
+  const outside = path.join(tmpDir('swarm-outside'), 'plan.md');
+  fs.writeFileSync(outside, PLAN);
+  fs.mkdirSync(path.join(repo, 'docs/linked'), { recursive: true });
+  fs.symlinkSync(outside, path.join(repo, 'docs/linked/plan.md'));
+  await assert.rejects(
+    broker.startRun({ planPath: 'docs/linked/plan.md' }),
+    (e) => e.status === 400 && /inside the repository/.test(e.message),
+  );
+});
+
+test('a run can be looked up by id, however many runs are newer', async (t) => {
+  const { broker } = await setup(t);
+  await assert.rejects(
+    async () => broker.run('nope'),
+    (e) => e.status === 404,
+  );
+  const { runId } = await broker.startRun({ planPath: 'docs/plan.md' });
+  assert.equal(broker.run(runId).id, runId);
+  assert.equal(broker.run('latest').id, runId);
+});
+
 test('budget amounts must be finite numbers of at least zero', async (t) => {
   const { post } = await withHttp(t);
   for (const budget of [{ usd: -1 }, { usd: 'lots' }, { tokens: 'Infinity' }, { tokens: -5 }]) {

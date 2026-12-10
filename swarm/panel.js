@@ -69,6 +69,10 @@ export const writePanelSnapshot = (swarmDir, snapshot) => {
 /** Path the TUI polls for changes. @param {string} projectDir */
 export const panelSnapshotPath = (projectDir) => path.join(projectDir, '.swarm', PANEL_FILE);
 
+/** True when `snap` is a finished run past its time on the panel. @param {any} snap @param {number} [now] */
+export const panelExpired = (snap, now = Date.now()) =>
+  Boolean(snap) && FINISHED.includes(snap.status) && now - snap.at > FINISHED_VISIBLE_MS;
+
 /**
  * The snapshot for a project directory, or null when there is none, it is
  * unreadable, from another version, or a run that finished long ago.
@@ -78,7 +82,7 @@ export const readPanelSnapshot = (projectDir, now = Date.now()) => {
   try {
     const snap = JSON.parse(fs.readFileSync(panelSnapshotPath(projectDir), 'utf8'));
     if (snap?.version !== PANEL_VERSION) return null;
-    if (FINISHED.includes(snap.status) && now - snap.at > FINISHED_VISIBLE_MS) return null;
+    if (panelExpired(snap, now)) return null;
     return snap;
   } catch {
     return null;

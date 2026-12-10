@@ -47,7 +47,7 @@ const epic = (slug, deps, writeGlobs, verify = null) => ({
 /** A run of two epics, `core` then `api`, building on one contract file. */
 const setup = async (
   settings = {},
-  { apiVerify = null, coreVerify = null, options = {}, extra = [] } = {},
+  { apiVerify = null, coreVerify = null, options = {}, extra = [], verifySem = null } = {},
 ) => {
   const repo = await makeRepo();
   const swarmDir = path.join(tmpDir('swarm-epics'), '.swarm');
@@ -95,7 +95,7 @@ const setup = async (
     exchange,
     swarmDir,
     settings: { ...SETTINGS, ...settings },
-    verifySem: createSemaphore(1),
+    verifySem: verifySem ?? createSemaphore(1),
     setupCacheRoot: tmpDir('swarm-setup'),
   });
   const clone = tmpDir('swarm-clone');
@@ -317,6 +317,55 @@ test('a second contract change meets an epic in final review: its integration ke
   const runTip = await s.ref(runBranch('r1'));
   assert.equal(await gitOut(s.exchange, ['show', `${runTip}:contract.txt`]), 'v3');
   assert.equal(await gitOut(s.exchange, ['show', `${runTip}:core/a.txt`]), 'a');
+});
+
+test('a clean epic merge cannot bring back a contract the run branch has replaced', async () => {
+  const s = await setup({}, { ...ADJUDICATE, extra: ['docs', 'ui'] });
+  await s.approve('docs', { 'docs/a.txt': 'd\n' });
+  await s.integrator.kick();
+  s.finalReview('docs');
+  await s.integrator.kick();
+  approveChange(s, 'v2\n', 'ui');
+  await s.integrator.kick();
+  await s.approve('core', { 'core/a.txt': 'a\n' });
+  await s.integrator.kick();
+  assert.equal(s.epicRow('core').status, 'FINAL_REVIEW');
+  // Back to v1: the run branch now matches the merge base, so git alone would take core's v2.
+  approveChange(s, 'v1\n', 'ui');
+  await s.integrator.kick();
+  s.finalReview('core');
+  await s.integrator.kick();
+  assert.equal(s.epicRow('core').status, 'INTEGRATED', s.epicRow('core').final_findings);
+  const runTip = await s.ref(runBranch('r1'));
+  assert.equal(await gitOut(s.exchange, ['show', `${runTip}:contract.txt`]), 'v1');
+  assert.equal(await gitOut(s.exchange, ['show', `${runTip}:core/a.txt`]), 'a');
+});
+
+test('a run cancelled while its contract change is checked moves no ref', async () => {
+  let cancel = () => {};
+  const s = await setup(
+    { verify: 'true' },
+    {
+      ...ADJUDICATE,
+      verifySem: {
+        run: async (fn) => {
+          cancel();
+          return fn();
+        },
+      },
+    },
+  );
+  const runTip = await s.ref(runBranch('r1'));
+  const t = approveChange(s, 'v2\n');
+  cancel = () => s.scheduler.cancelRun('r1');
+  await s.integrator.kick();
+  assert.equal(await s.ref(runBranch('r1')), runTip, 'run branch unchanged');
+  assert.equal(s.store.get('SELECT status FROM runs').status, 'CANCELLED');
+  assert.equal(
+    s.store.get("SELECT COUNT(*) AS c FROM events WHERE type = 'CONTRACT_CHANGED'").c,
+    0,
+  );
+  assert.notEqual(s.store.get('SELECT * FROM tasks WHERE id = ?', t.id).status, 'READY');
 });
 
 test('a final fix that touches a contract is refused by the broker', async () => {

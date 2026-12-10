@@ -124,3 +124,7 @@ test('a longer fence holds shorter ones, so headings inside it are not tasks', (
   );
   assert.deepEqual(plan.tasks[0].writeGlobs, ['a.js']);
 });
+
+test('a CRLF plan parses the same as an LF one', () => {
+  assert.deepEqual(parsePlan(PLAN.replace(/\n/g, '\r\n')), parsePlan(PLAN));
+});

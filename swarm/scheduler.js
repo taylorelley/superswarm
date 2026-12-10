@@ -162,6 +162,8 @@ export const createScheduler = ({
       for (const e of runPlan.epics.filter((x) => !x.deps.length)) {
         startEpic(store, at, /** @type {string} */ (epicIds.get(e.slug)), runSha);
       }
+      // A zero budget pauses the run before anything is leased.
+      checkBudget(store, at, runId);
       return runId;
     });
 
@@ -212,6 +214,9 @@ export const createScheduler = ({
             fork_sha: fork,
             agent_node: nodeId,
           });
+        } else if (job.kind === 'PLAN_EPIC') {
+          // An approved contract change may have moved the epic while this waited.
+          input = { ...input, startSha: getEpic(store, job.epic_id).tip_sha };
         }
         const epoch = job.lease_epoch + 1;
         const deadlineAt = at + (deadlinesMin[job.kind] ?? 45) * 60_000;
@@ -435,15 +440,18 @@ export const createScheduler = ({
 
   /**
    * Resume a paused run, first adding `addUsd`/`addTokens` to its budget.
-   * Refuses while the run is still over budget.
+   * Refuses while the run is still over budget. A running run only has its
+   * budget raised (returns `'raised'`); a finished run is left alone.
    * @param {string} runId @param {{ addUsd?: number, addTokens?: number }} [raise]
+   * @returns {boolean | 'raised'}
    */
   const resumeRun = (runId, { addUsd = 0, addTokens = 0 } = {}) =>
     store.tx(() => {
       const at = now();
       const run = getRun(store, runId);
-      if (!run) return false;
-      if (addUsd || addTokens) {
+      if (!run || ['DONE', 'FAILED', 'CANCELLED'].includes(run.status)) return false;
+      const raising = Boolean(addUsd || addTokens);
+      if (raising) {
         const budget = JSON.parse(run.budget_json);
         if (addUsd) budget.usd = (budget.usd ?? run.spent_micros / 1e6) + addUsd;
         if (addTokens) budget.tokens = (budget.tokens ?? run.spent_tokens) + addTokens;
@@ -452,7 +460,7 @@ export const createScheduler = ({
       }
       const used = budgetUse(getRun(store, runId));
       if (used && used.fraction < 0.8) setRun(store, at, runId, { budget_warned: 0 });
-      if (run.status !== 'PAUSED') return false;
+      if (run.status !== 'PAUSED') return raising ? 'raised' : false;
       if (used && used.fraction >= 1) {
         throw Object.assign(
           new Error(
@@ -494,12 +502,14 @@ export const createScheduler = ({
     });
 
   /** A snapshot of the ten most recent runs, for `/swarm status`. */
-  const status = () =>
+  /** The ten newest runs, or just run `runId`. @param {string} [runId] */
+  const status = (runId) =>
     store
       .all(
         `SELECT id, plan_path, status, reason, run_branch, base_ref, budget_json, spent_micros, spent_tokens,
            created_at, updated_at
-         FROM runs ORDER BY created_at DESC LIMIT 10`,
+         FROM runs ${runId === undefined ? 'ORDER BY created_at DESC LIMIT 10' : 'WHERE id = ?'}`,
+        ...(runId === undefined ? [] : [runId]),
       )
       .map((run) => ({
         ...run,

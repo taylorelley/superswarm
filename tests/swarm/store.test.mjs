@@ -90,6 +90,14 @@ test('a version 1 database is migrated in place and keeps its rows', () => {
     `INSERT INTO runs (id, plan_path, base_sha, run_branch, status, created_at, updated_at)
      VALUES ('r1', 'p.md', 'abc', 'swarm/r1', 'DONE', 1, 1)`,
   );
+  v1.exec(
+    `INSERT INTO epics (id, run_id, slug, title, branch, fork_sha, tip_sha, status, updated_at)
+     VALUES ('e1', 'r1', 'main', 'Main', 'swarm/r1/main', 'abc', 'def', 'INTEGRATED', 1)`,
+  );
+  v1.exec(
+    `INSERT INTO events (run_id, entity, entity_id, type, payload, at)
+     VALUES ('r1', 'EPIC', 'e1', 'INTEGRATED', '{"runSha":"fed"}', 7)`,
+  );
   v1.close();
   const store = openStore(file);
   assert.equal(store.get("SELECT value FROM meta WHERE key = 'schema_version'").value, '2');
@@ -101,6 +109,8 @@ test('a version 1 database is migrated in place and keeps its rows', () => {
   for (const c of ['goal', 'write_globs', 'plan_text', 'run_sha', 'integrated_at']) {
     assert.ok(epicColumns.includes(c), `missing epics.${c}`);
   }
+  const e1 = store.get("SELECT run_sha, integrated_at FROM epics WHERE id = 'e1'");
+  assert.deepEqual({ ...e1 }, { run_sha: 'fed', integrated_at: 7 }, 'backfilled from the event');
   store.close();
   const again = openStore(file);
   assert.equal(again.get("SELECT value FROM meta WHERE key = 'schema_version'").value, '2');

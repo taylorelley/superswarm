@@ -54,7 +54,7 @@ export const createFenceTracker = () => {
  * @returns {Plan}
  */
 export const parsePlan = (text) => {
-  const lines = text.split('\n');
+  const lines = text.split(/\r?\n/);
   const titleLine = lines.find((line) => /^#\s+/.test(line));
   const title = titleLine ? titleLine.replace(/^#\s+/, '').trim() : 'Untitled plan';
 

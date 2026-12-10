@@ -8,7 +8,7 @@
  * they depend on are integrated, and plan themselves (PLAN_EPIC) if the run
  * plan did not name a task plan.
  */
-import { globMatches } from '../core/ownership.js';
+import { globMatches, globsOverlap } from '../core/ownership.js';
 import { parsePlan, criticalPathLengths } from './plan.js';
 import { checkEpicPlan, globWithin } from './run-plan.js';
 import { leadDecisionProblems, architectDecisionProblems } from './decisions.js';
@@ -36,6 +36,7 @@ import {
   startEpic,
   planEpicJob,
   runContracts,
+  UNMERGED_WORK,
 } from './records.js';
 
 /** @typedef {import('./store.js').Store} Store */
@@ -344,6 +345,13 @@ const abortEpic = (store, at, epicId, reason) => {
   emit(store, at, epic.run_id, 'EPIC', epicId, 'ABORTED', { reason });
 };
 
+/** How many contract changes a run has published, so a decision can tell it read stale contracts. @param {Store} store @param {string} runId */
+const contractVersion = (store, runId) =>
+  store.get(
+    "SELECT COUNT(*) AS c FROM events WHERE run_id = ? AND type = 'CONTRACT_CHANGED'",
+    runId,
+  ).c;
+
 /** ADJUDICATE: the lead's ruling on an escalated task. @param {Store} store @param {number} at @param {any} job @param {any} r */
 const onAdjudicate = (store, at, job, r) => {
   const task = getTask(store, job.task_id);
@@ -352,7 +360,7 @@ const onAdjudicate = (store, at, job, r) => {
   const human = (/** @type {string} */ why) =>
     escalateTask(store, at, task.id, why, { adjudicate: false });
   const d = r.decision;
-  const problems = leadDecisionProblems(d);
+  const problems = d === null && r.problems?.length ? r.problems : leadDecisionProblems(d);
   if (problems.length) {
     human(`${was}; the lead's ruling was invalid: ${problems[0]}`);
     return;
@@ -413,6 +421,25 @@ const onAdjudicate = (store, at, job, r) => {
         human(`${was}; the lead accepted a merge conflict, which needs the plan fixed`);
         return;
       }
+      // Escalating gave up the task's write lock; another task may hold it now.
+      const globs = /** @type {string[]} */ (JSON.parse(task.write_globs));
+      const holder = store
+        .all(
+          `SELECT n, write_globs FROM tasks WHERE id != ? AND status IN (${UNMERGED_WORK.map(() => '?').join(', ')})`,
+          task.id,
+          ...UNMERGED_WORK,
+        )
+        .find((o) =>
+          JSON.parse(o.write_globs).some((/** @type {string} */ h) =>
+            globs.some((g) => globsOverlap(g, h)),
+          ),
+        );
+      if (holder) {
+        human(
+          `${was}; the lead accepted the task, but task ${holder.n} now holds its files; retry this task after task ${holder.n} merges`,
+        );
+        return;
+      }
       ruling();
       setTask(store, at, task.id, { status: 'QUEUED', queued_at: at, reason: null });
       return;
@@ -437,6 +464,7 @@ const onAdjudicate = (store, at, job, r) => {
           task: { n: task.n, title: task.title },
           runPlan: getRun(store, task.run_id).plan_path,
           startSha: epic.tip_sha,
+          contractVersion: contractVersion(store, task.run_id),
         },
       });
       return;
@@ -456,7 +484,7 @@ const onArchitect = (store, at, job, r) => {
   const human = (/** @type {string} */ why) =>
     escalateTask(store, at, task.id, why, { adjudicate: false });
   const d = r.decision;
-  const problems = architectDecisionProblems(d);
+  const problems = d === null && r.problems?.length ? r.problems : architectDecisionProblems(d);
   if (problems.length) {
     human(`the architect's decision was invalid: ${problems[0]}`);
     return;
@@ -487,6 +515,15 @@ const onArchitect = (store, at, job, r) => {
   }
   if (run.pending_contract) {
     human('another contract change is still being applied; retry this task after it lands');
+    return;
+  }
+  if (
+    job.input.contractVersion !== undefined &&
+    job.input.contractVersion !== contractVersion(store, run.id)
+  ) {
+    human(
+      'the contracts changed while the architect was deciding; retry this task to ask again against the current contracts',
+    );
     return;
   }
   ruling();
@@ -637,6 +674,15 @@ export const retryEntity = (store, at, id) =>
     if (task) {
       if (task.status !== 'ESCALATED') {
         throw new Error(`task ${task.n} is ${task.status}; only an escalated task can be retried`);
+      }
+      const pending = getRun(store, task.run_id)?.pending_contract;
+      if (pending && JSON.parse(pending).taskId === id) {
+        throw Object.assign(
+          new Error(
+            `task ${task.n} is waiting for its approved contract change; it restarts on its own once the change lands`,
+          ),
+          { status: 409 },
+        );
       }
       restartTask(store, at, task, { adjudications: 0 });
       emit(store, at, task.run_id, 'TASK', id, 'RETRIED');

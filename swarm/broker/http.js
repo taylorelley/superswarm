@@ -22,6 +22,7 @@ export const startHttp = ({ broker, token, onShutdown, version }) => {
   const routes = [
     ['GET', /^\/api\/health$/, () => ({ ok: true, version, pid: process.pid })],
     ['GET', /^\/api\/status$/, () => broker.status()],
+    ['GET', /^\/api\/runs\/([\w.-]+)$/, (m) => broker.run(m[1])],
     [
       'POST',
       /^\/api\/runs$/,

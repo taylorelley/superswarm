@@ -7,6 +7,7 @@ import {
   writePanelSnapshot,
   readPanelSnapshot,
   swarmPanelRows,
+  panelExpired,
   FINISHED_VISIBLE_MS,
 } from '../../swarm/panel.js';
 import { renderPanel } from '../../core/panel.js';
@@ -86,6 +87,12 @@ test('a run that finished long ago leaves the panel', () => {
   writePanelSnapshot(path.join(dir, '.swarm'), panelSnapshot({ ...RUN, status: 'DONE' }, 1_000));
   assert.equal(readPanelSnapshot(dir, 2_000).status, 'DONE');
   assert.equal(readPanelSnapshot(dir, 1_000 + FINISHED_VISIBLE_MS + 1), null);
+  // The TUI holds a snapshot it already read; it expires without a file change.
+  const held = readPanelSnapshot(dir, 2_000);
+  assert.equal(panelExpired(held, 2_000), false);
+  assert.equal(panelExpired(held, 1_000 + FINISHED_VISIBLE_MS + 1), true);
+  assert.equal(panelExpired({ ...held, status: 'EXECUTING' }, 1e15), false, 'unfinished stays');
+  assert.equal(panelExpired(null), false);
 });
 
 test('swarmPanelRows lists the run, its epics and its spend', () => {
@@ -143,4 +150,24 @@ test('the sidebar panel shows a Swarm section only when there is a run', () => {
   for (const want of ['shop-1a2b3c', 'EXECUTING', 'api', '0/2 executing', '$1.25/$20']) {
     assert.ok(withRun.includes(want), `missing ${want}`);
   }
+});
+
+test('the rulings output shows findings a final re-review left', async () => {
+  const { renderRulings } = await import('../../swarm/render.js');
+  const out = renderRulings({
+    id: 'r1',
+    rulings: [
+      {
+        entity_id: 'e1',
+        at: 0,
+        payload: {
+          by: 'swarm',
+          epic: 'core',
+          ruling: 'merged with findings',
+          findings: 'Minor: x',
+        },
+      },
+    ],
+  });
+  assert.match(out, / {4}findings: Minor: x/);
 });
