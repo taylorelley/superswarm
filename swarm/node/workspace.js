@@ -109,17 +109,17 @@ export const createWorkspace = ({
         fs.writeFileSync(`${file}.tmp`, configText(gitConfig), { mode: 0o600 });
         fs.renameSync(`${file}.tmp`, file);
         const included = (
-          await g(cachePath, ['config', '--get-all', 'include.path'], { allowFail: true })
+          await git(cachePath, ['config', '--get-all', 'include.path'], { allowFail: true })
         ).stdout.split('\n');
         if (!included.includes(CREDENTIALS_FILE))
-          await g(cachePath, ['config', '--add', 'include.path', CREDENTIALS_FILE]);
+          await git(cachePath, ['config', '--add', 'include.path', CREDENTIALS_FILE]);
       }
       const email = (
-        await g(cachePath, ['config', 'user.email'], { allowFail: true })
+        await git(cachePath, ['config', 'user.email'], { allowFail: true })
       ).stdout.trim();
       if (!email) {
-        await g(cachePath, ['config', 'user.name', 'superswarm']);
-        await g(cachePath, ['config', 'user.email', 'superswarm@localhost']);
+        await git(cachePath, ['config', 'user.name', 'superswarm']);
+        await git(cachePath, ['config', 'user.email', 'superswarm@localhost']);
       }
       const exclude = path.join(cachePath, 'info', 'exclude');
       fs.mkdirSync(path.dirname(exclude), { recursive: true });
@@ -137,7 +137,7 @@ export const createWorkspace = ({
     const dir = dirFor(jobId);
     await g(cachePath, ['worktree', 'remove', '--force', dir], { allowFail: true });
     fs.rmSync(dir, { recursive: true, force: true });
-    await g(cachePath, ['worktree', 'prune'], { allowFail: true });
+    await git(cachePath, ['worktree', 'prune'], { allowFail: true });
   };
 
   return {
