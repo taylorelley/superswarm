@@ -168,11 +168,21 @@ export const serveGit = ({
       const rest = head.subarray(end + sep);
       if (rest.length) res.write(rest);
     });
-    child.on('close', (code) => {
+    let settled = false;
+    /** @param {number | null} code @param {string} [why] */
+    const finish = (code, why) => {
+      if (settled) return;
+      settled = true;
       if (!headersSent) {
         res.writeHead(500, { 'content-type': 'text/plain' });
-        res.end(`git http-backend failed (${code}): ${stderr.slice(-500)}`);
+        res.end(why ?? `git http-backend failed (${code}): ${stderr.slice(-500)}`);
       } else res.end();
       resolve(code);
+    };
+    child.on('error', (error) => finish(null, `could not run git http-backend: ${error.message}`));
+    child.on('close', (code) => finish(code));
+    // A client that drops mid-request must not leave the backend waiting on stdin.
+    res.on('close', () => {
+      if (!res.writableFinished && child.exitCode === null) child.kill();
     });
   });

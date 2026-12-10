@@ -2,9 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import http from 'node:http';
+import net from 'node:net';
 import { spawnSync } from 'node:child_process';
-import { parseGitPath, ensureGitHooks } from '../../swarm/remote/git-http.js';
-import { tmpDir } from './helpers/git-fixture.mjs';
+import { parseGitPath, ensureGitHooks, serveGit } from '../../swarm/remote/git-http.js';
+import { ensureExchange } from '../../swarm/exchange.js';
+import { makeRepo, tmpDir } from './helpers/git-fixture.mjs';
 
 const q = (s) => new URLSearchParams(s);
 
@@ -77,4 +80,78 @@ test('the pre-receive hook lets a push update only its own job ref', () => {
   assert.match(del.stdout, /refusing to delete/);
   assert.equal(hook(dir, [[ZERO, A, ref]], null).status, 1, 'no allowed ref: nothing goes');
   assert.equal(ensureGitHooks(path.dirname(dir)), dir, 'writing it again is harmless');
+});
+
+/** A plain-HTTP server whose every request goes to serveGit; `done` collects each call's outcome. */
+const gitServer = async (t, { push = true } = {}) => {
+  const repo = await makeRepo();
+  const swarmDir = path.join(repo, '.swarm');
+  fs.mkdirSync(swarmDir);
+  await ensureExchange({ repoRoot: repo, swarmDir });
+  const hooksDir = ensureGitHooks(swarmDir);
+  /** @type {Promise<unknown>[]} */
+  const calls = [];
+  const server = http.createServer((req, res) => {
+    calls.push(
+      serveGit({
+        req,
+        res,
+        swarmDir,
+        hooksDir,
+        suffix: '/git-receive-pack',
+        push,
+        nodeId: 'n1',
+        allowedRef: 'refs/swarm/r1/in/job_1/1',
+      }),
+    );
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.closeAllConnections() || server.close());
+  return { port: server.address().port, calls };
+};
+
+test('a git http-backend that cannot start is a 500, not a dead broker', async (t) => {
+  const s = await gitServer(t);
+  const saved = process.env.PATH;
+  process.env.PATH = tmpDir('swarm-empty-path');
+  let status;
+  try {
+    status = await new Promise((resolve, reject) => {
+      const r = http.request(
+        { host: '127.0.0.1', port: s.port, method: 'POST', path: '/x' },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode));
+        },
+      );
+      r.on('error', reject);
+      r.end('0000');
+    });
+  } finally {
+    process.env.PATH = saved;
+  }
+  assert.equal(status, 500);
+  await Promise.race([
+    Promise.all(s.calls),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('serveGit never resolved')), 3000)),
+  ]);
+});
+
+test('a client that drops mid-push does not leave git http-backend running', async (t) => {
+  const s = await gitServer(t);
+  const socket = net.connect(s.port, '127.0.0.1');
+  await new Promise((resolve) => socket.once('connect', resolve));
+  socket.write(
+    'POST /x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n' +
+      'Content-Type: application/x-git-receive-pack-request\r\n\r\n7\r\n0030abc\r\n',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(s.calls.length, 1);
+  socket.destroy();
+  await Promise.race([
+    Promise.all(s.calls),
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('serveGit still waiting on a dropped client')), 3000),
+    ),
+  ]);
 });
