@@ -46,6 +46,19 @@ export const startHttp = ({ broker, token, onShutdown, version }) => {
     ['POST', /^\/api\/retry\/([\w-]+)$/, (m) => broker.retry(m[1])],
     [
       'POST',
+      /^\/api\/invite$/,
+      (_m, body) =>
+        broker.invite({
+          host: body.host ?? null,
+          port: body.port ?? null,
+          ttlMs: body.ttlMs,
+          uses: body.uses,
+        }),
+    ],
+    ['GET', /^\/api\/nodes$/, () => ({ nodes: broker.nodes(), remote: broker.remote() })],
+    ['POST', /^\/api\/nodes\/([\w.-]+)\/revoke$/, (m) => broker.revoke(m[1])],
+    [
+      'POST',
       /^\/api\/shutdown$/,
       () => {
         setImmediate(onShutdown);
