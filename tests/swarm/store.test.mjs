@@ -100,7 +100,7 @@ test('a version 1 database is migrated in place and keeps its rows', () => {
   );
   v1.close();
   const store = openStore(file);
-  assert.equal(store.get("SELECT value FROM meta WHERE key = 'schema_version'").value, '2');
+  assert.equal(store.get("SELECT value FROM meta WHERE key = 'schema_version'").value, '3');
   const run = store.get("SELECT * FROM runs WHERE id = 'r1'");
   assert.equal(run.status, 'DONE');
   assert.equal(run.budget_warned, 0);
@@ -111,9 +111,12 @@ test('a version 1 database is migrated in place and keeps its rows', () => {
   }
   const e1 = store.get("SELECT run_sha, integrated_at FROM epics WHERE id = 'e1'");
   assert.deepEqual({ ...e1 }, { run_sha: 'fed', integrated_at: 7 }, 'backfilled from the event');
+  const nodeColumns = store.all('PRAGMA table_info(nodes)').map((c) => c.name);
+  assert.ok(nodeColumns.includes('joined_at'));
+  assert.deepEqual(store.all('SELECT * FROM invites'), []);
   store.close();
   const again = openStore(file);
-  assert.equal(again.get("SELECT value FROM meta WHERE key = 'schema_version'").value, '2');
+  assert.equal(again.get("SELECT value FROM meta WHERE key = 'schema_version'").value, '3');
   again.close();
 });
 

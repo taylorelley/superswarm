@@ -11,6 +11,7 @@ import { globsOverlap } from '../core/ownership.js';
 import { criticalPathLengths } from './plan.js';
 import { flatRunPlan, epicChainLengths } from './run-plan.js';
 import { newId } from './ids.js';
+import { newCredential, hashCredential } from './remote/tokens.js';
 import { runBranch, epicBranch } from './exchange.js';
 import {
   WRITE_KINDS,
@@ -184,8 +185,10 @@ export const createScheduler = ({
   /** @param {string} nodeId @param {number} capacity @returns {LeasedJob[]} */
   const lease = (nodeId, capacity) =>
     store.tx(() => {
-      if (capacity <= 0) return [];
       const at = now();
+      // A poll is a sign of life even with nothing to lease.
+      store.run('UPDATE nodes SET last_seen_at = ? WHERE id = ?', at, nodeId);
+      if (capacity <= 0) return [];
       const rows = store.all(
         `SELECT j.* FROM jobs j JOIN runs r ON r.id = j.run_id
          WHERE j.status = 'READY' AND r.status = 'EXECUTING'
@@ -336,11 +339,20 @@ export const createScheduler = ({
     );
   };
 
-  /** @param {string} nodeId @param {string} jobId @param {number} epoch @param {any} result */
-  const complete = (nodeId, jobId, epoch, result) =>
+  /**
+   * Accept a job's result. `publish`, if given, runs inside the transaction
+   * once the lease is confirmed and before anything is recorded: the remote
+   * server creates the job's result ref there, so the ref exists only for a
+   * result accepted under its lease. It must be synchronous; if it throws,
+   * nothing is recorded.
+   * @param {string} nodeId @param {string} jobId @param {number} epoch @param {any} result
+   * @param {(job: any) => void} [publish]
+   */
+  const complete = (nodeId, jobId, epoch, result, publish) =>
     store.tx(() => {
       const at = now();
       const job = holdLease(nodeId, jobId, epoch);
+      publish?.(job);
       store.run(
         "UPDATE jobs SET status = 'DONE', output_json = ?, result_ref = ?, updated_at = ? WHERE id = ?",
         JSON.stringify(result),
@@ -428,6 +440,150 @@ export const createScheduler = ({
       );
       return id;
     });
+
+  /**
+   * Record an invite: a join token with this id may enroll `uses` nodes
+   * until `expiresAt`.
+   * @param {{ ttlMs: number, uses: number }} o
+   */
+  const createInvite = ({ ttlMs, uses }) =>
+    store.tx(() => {
+      const at = now();
+      const id = newId('inv');
+      store.run(
+        'INSERT INTO invites (id, expires_at, max_uses, created_at) VALUES (?, ?, ?, ?)',
+        id,
+        at + ttlMs,
+        uses,
+        at,
+      );
+      return { id, expiresAt: at + ttlMs };
+    });
+
+  /**
+   * Revoke one node row inside a transaction: its credential stops working
+   * and the jobs it holds go back to the queue. Returns how many.
+   * @param {any} node @param {number} at
+   */
+  const revokeRow = (node, at) => {
+    store.run("UPDATE nodes SET status = 'REVOKED', credential_hash = NULL WHERE id = ?", node.id);
+    const held = store.all(
+      "SELECT * FROM jobs WHERE status = 'LEASED' AND lease_node = ?",
+      node.id,
+    );
+    for (const row of held) infraRetry(readJob(row), at, `node ${node.name} was revoked`);
+    return held.length;
+  };
+
+  /**
+   * Enroll a remote node with a verified invite: one use of the invite,
+   * a new node row, and a credential returned once and stored hashed.
+   * With `replace`, an unrevoked node of the same name is revoked in the
+   * same transaction (its jobs go back to the queue), which is how a node
+   * joins again after the broker's certificate changed.
+   * @param {{ inviteId: string, name: string, maxAgentJobs: number, maxVerify: number, versions: object, replace?: boolean }} o
+   */
+  const enrollNode = ({ inviteId, name, maxAgentJobs, maxVerify, versions, replace = false }) =>
+    store.tx(() => {
+      const at = now();
+      const invite = store.get('SELECT * FROM invites WHERE id = ?', inviteId);
+      if (!invite || invite.expires_at <= at)
+        throw Object.assign(new Error('the join token has expired; ask for a new invite'), {
+          status: 401,
+        });
+      if (invite.used >= invite.max_uses)
+        throw Object.assign(new Error('the join token has been used up; ask for a new invite'), {
+          status: 401,
+        });
+      if (!/^[\w.-]{1,64}$/.test(name))
+        throw Object.assign(new Error(`node name "${name}" may use letters, digits, . _ and -`), {
+          status: 400,
+        });
+      const same = store.all(
+        "SELECT * FROM nodes WHERE name = ? AND status != 'REVOKED' AND is_local = 0",
+        name,
+      );
+      if (same.length && !replace)
+        throw Object.assign(
+          new Error(
+            `a node named ${name} has already joined; join again with --replace to take its place, or pick another --name`,
+          ),
+          { status: 409 },
+        );
+      for (const old of same) revokeRow(old, at);
+      store.run('UPDATE invites SET used = used + 1 WHERE id = ?', inviteId);
+      const id = newId('node');
+      const credential = newCredential();
+      store.run(
+        `INSERT INTO nodes (id, name, is_local, trusted_integrator, max_agent_jobs, max_verify,
+           versions_json, last_seen_at, status, credential_hash, joined_at)
+         VALUES (?, ?, 0, 0, ?, ?, ?, ?, 'ONLINE', ?, ?)`,
+        id,
+        name,
+        maxAgentJobs,
+        maxVerify,
+        JSON.stringify(versions ?? {}),
+        at,
+        hashCredential(credential),
+        at,
+      );
+      return { nodeId: id, credential, replaced: same.map((n) => n.id) };
+    });
+
+  /**
+   * The enrolled, unrevoked node an `Authorization: Bearer <id>.<credential>`
+   * header names, or null.
+   * @param {string | undefined} header
+   */
+  const authenticateNode = (header) => {
+    const m = String(header ?? '').match(/^Bearer (node_[0-9a-f]+)\.([\w-]+)$/);
+    if (!m) return null;
+    const row = store.get(
+      "SELECT * FROM nodes WHERE id = ? AND status != 'REVOKED' AND credential_hash IS NOT NULL",
+      m[1],
+    );
+    if (!row) return null;
+    const want = Buffer.from(row.credential_hash);
+    const got = Buffer.from(hashCredential(m[2]));
+    return want.length === got.length && crypto.timingSafeEqual(want, got) ? row : null;
+  };
+
+  /**
+   * Revoke every remote node with this id or name: its credential stops
+   * working at once and the jobs it holds go back to the queue.
+   * @param {string} idOrName
+   */
+  const revokeNode = (idOrName) =>
+    store.tx(() => {
+      const at = now();
+      const nodes = store.all(
+        "SELECT * FROM nodes WHERE (id = ? OR name = ?) AND is_local = 0 AND status != 'REVOKED'",
+        idOrName,
+        idOrName,
+      );
+      let requeued = 0;
+      for (const node of nodes) requeued += revokeRow(node, at);
+      return { revoked: nodes.map((n) => n.name), requeued };
+    });
+
+  /** Every node, with `OFFLINE` for one not heard from in a lease period. */
+  const listNodes = () => {
+    const at = now();
+    return store
+      .all(
+        `SELECT n.id, n.name, n.is_local, n.status, n.max_agent_jobs, n.versions_json, n.last_seen_at,
+           n.joined_at, (SELECT COUNT(*) FROM jobs j WHERE j.status = 'LEASED' AND j.lease_node = n.id) AS leased
+         FROM nodes n ORDER BY n.is_local DESC, n.name`,
+      )
+      .map(({ versions_json, ...n }) => ({
+        ...n,
+        versions: JSON.parse(versions_json),
+        status:
+          n.status === 'ONLINE' && !n.is_local && at - n.last_seen_at > leaseMs
+            ? 'OFFLINE'
+            : n.status,
+      }));
+  };
 
   const pauseRun = (/** @type {string} */ runId) =>
     store.tx(() => {
@@ -553,6 +709,11 @@ export const createScheduler = ({
     reap,
     recoverAfterRestart,
     registerNode,
+    createInvite,
+    enrollNode,
+    authenticateNode,
+    revokeNode,
+    listNodes,
     pauseRun,
     resumeRun,
     cancelRun,
