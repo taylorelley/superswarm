@@ -133,7 +133,9 @@ test('a git http-backend that cannot start is a 500, not a dead broker', async (
   assert.equal(status, 500);
   await Promise.race([
     Promise.all(s.calls),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('serveGit never resolved')), 3000)),
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('serveGit never resolved')), 3000),
+    ),
   ]);
 });
 

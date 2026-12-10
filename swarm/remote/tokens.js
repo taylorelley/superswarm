@@ -34,6 +34,9 @@ export const signToken = (secret, payload) => {
   return `${body}.${sign(secret, body)}`;
 };
 
+/** A bad token is the caller's doing: 401 when a broker is asked to accept it. @param {string} message */
+const malformed = (message) => Object.assign(new Error(message), { status: 401 });
+
 /**
  * The payload, unverified: what a node reads to find the broker and its
  * fingerprint. Throws on a malformed token.
@@ -41,15 +44,15 @@ export const signToken = (secret, payload) => {
  */
 export const readToken = (token) => {
   const [body, mac, extra] = String(token).trim().split('.');
-  if (!body || !mac || extra !== undefined) throw new Error('that is not a superswarm join token');
+  if (!body || !mac || extra !== undefined) throw malformed('that is not a superswarm join token');
   let payload;
   try {
     payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
   } catch {
-    throw new Error('that is not a superswarm join token');
+    throw malformed('that is not a superswarm join token');
   }
   if (payload?.v !== 1 || typeof payload.url !== 'string' || typeof payload.fp !== 'string')
-    throw new Error('that is not a superswarm join token (or it is from a newer superswarm)');
+    throw malformed('that is not a superswarm join token (or it is from a newer superswarm)');
   return payload;
 };
 

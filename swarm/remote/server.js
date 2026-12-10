@@ -15,6 +15,8 @@ import { PROTOCOL, PROTOCOL_HEADER, upgradeCommand } from './protocol.js';
 import { parseGitPath, serveGit, ensureGitHooks, uploadRef } from './git-http.js';
 
 const MAX_BODY = 16 * 1024 * 1024;
+/** A join request is a token and a few names: it needs no more. */
+const MAX_JOIN_BODY = 64 * 1024;
 
 /**
  * Spend a remote node reports, reduced to numbers the budget can add up.
@@ -72,14 +74,14 @@ export const startRemoteServer = ({
 }) => {
   const hooksDir = ensureGitHooks(swarmDir);
 
-  /** @param {import('node:http').IncomingMessage} req */
-  const readJson = async (req) => {
+  /** @param {import('node:http').IncomingMessage} req @param {number} [limit] */
+  const readJson = async (req, limit = MAX_BODY) => {
     let size = 0;
     /** @type {Buffer[]} */
     const chunks = [];
     for await (const chunk of req) {
       size += chunk.length;
-      if (size > MAX_BODY) throw httpError(413, 'request body too large');
+      if (size > limit) throw httpError(413, 'request body too large');
       chunks.push(chunk);
     }
     const text = Buffer.concat(chunks).toString('utf8');
@@ -123,7 +125,21 @@ export const startRemoteServer = ({
       throw httpError(400, `the commit for ${want} was not pushed`);
     return () => {
       // Synchronous, inside the scheduler's transaction. An empty old value
-      // makes git create the ref or fail: it is never moved.
+      // makes git create the ref or fail: it is never moved. A ref already at
+      // exactly this commit is what an earlier attempt of this same result left
+      // (its transaction rolled back, or the broker died before committing it),
+      // so it counts as made.
+      try {
+        const current = execFileSync('git', ['rev-parse', '--verify', '-q', want], {
+          cwd: exchange,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        })
+          .toString()
+          .trim();
+        if (current === result.headSha) return;
+      } catch {
+        // no such ref yet
+      }
       try {
         execFileSync('git', ['update-ref', want, result.headSha, ''], {
           cwd: exchange,
@@ -249,8 +265,8 @@ export const startRemoteServer = ({
           version,
         });
       }
-      const body = await readJson(req);
       if (m[1] === 'join') {
+        const body = await readJson(req, MAX_JOIN_BODY);
         const payload = verifyToken(secret, String(body.token ?? ''), now());
         const enrolled = scheduler.enrollNode({
           inviteId: payload.id,
@@ -270,7 +286,7 @@ export const startRemoteServer = ({
       if (!route) return send(404, { error: `no route ${req.method} ${url.pathname}` });
       const node = scheduler.authenticateNode(req.headers.authorization);
       if (!node) return send(401, { error: 'this node is not enrolled, or it was revoked' });
-      return send(200, await route(node, body));
+      return send(200, await route(node, await readJson(req)));
     } catch (error) {
       const e = /** @type {any} */ (error);
       return send(e.status ?? 500, { error: e.message });

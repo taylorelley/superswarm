@@ -308,3 +308,81 @@ test('a result ref is made only for a result accepted under its lease, and never
   assert.equal(await has(uploadRef('r1', job.id, job.epoch)), false);
   assert.equal(await has(uploadRef('r1', again.id, again.epoch)), false);
 });
+
+test('a result ref already at the reported commit counts as made; any other value is refused', async (t) => {
+  const b = await remoteBroker(t);
+  const n = b.enroll('n1');
+  await n.client.register({ maxAgentJobs: 2, maxVerify: 1, versions: {} });
+  const [job] = await n.client.lease(n.nodeId, 1);
+  const work = tmpDir('swarm-node-work');
+  const clone = path.join(work, 'c');
+  await git(work, ['clone', '-q', '--filter=blob:none', `${b.url}/git/exchange.git`, clone], {
+    env: n.gitEnv,
+  });
+  writeFile(clone, 'a.js', 'one\n');
+  const head = await commitAll(clone, 'task 1');
+  await git(
+    clone,
+    [
+      'push',
+      `${b.url}/git/push/${job.id}/${job.epoch}/exchange.git`,
+      `HEAD:${uploadRef('r1', job.id, job.epoch)}`,
+    ],
+    { env: n.gitEnv },
+  );
+  const ref = jobRef('r1', job.id, job.epoch);
+  const done = () =>
+    n.client.complete(n.nodeId, job.id, job.epoch, { ref, headSha: head, outcome: 'done' });
+  const status = () => b.store.get('SELECT status FROM jobs WHERE id = ?', job.id).status;
+
+  // Left by an earlier attempt whose transaction did not commit: another commit is refused.
+  await git(b.exchange, ['update-ref', ref, b.baseSha]);
+  await assert.rejects(done(), (e) => e.status === 409);
+  assert.equal(status(), 'LEASED');
+  assert.equal(b.results.length, 0);
+  assert.equal(await gitOut(b.exchange, ['rev-parse', ref]), b.baseSha);
+
+  // The same commit: the retry goes through.
+  await git(b.exchange, ['update-ref', ref, head]);
+  await done();
+  assert.equal(status(), 'DONE');
+  assert.equal(await gitOut(b.exchange, ['rev-parse', ref]), head);
+});
+
+test('a request without a credential is answered before its body is read', async (t) => {
+  const b = await remoteBroker(t);
+  const status = await new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        host: '127.0.0.1',
+        port: new URL(b.url).port,
+        path: '/node/v1/complete',
+        method: 'POST',
+        ca: b.cert,
+        headers: { 'x-superswarm-protocol': '1', 'transfer-encoding': 'chunked' },
+      },
+      (r) => {
+        r.resume();
+        resolve(r.statusCode);
+        req.destroy();
+      },
+    );
+    req.on('error', (e) => (req.destroyed ? undefined : reject(e)));
+    req.write('{"partial":'); // and never finished
+    setTimeout(() => reject(new Error('no answer while the body was still open')), 3000).unref();
+  });
+  assert.equal(status, 401);
+});
+
+test('a malformed join token is a 401, not a 500', async (t) => {
+  const b = await remoteBroker(t);
+  const peer = await fetchPeerCert(b.url);
+  const anon = createRemoteClient({ url: b.url, cert: peer.cert, fingerprint: b.fingerprint });
+  for (const token of ['garbage', 'a.b', '']) {
+    await assert.rejects(
+      anon.join({ token, name: 'x' }),
+      (e) => e instanceof BrokerError && e.status === 401,
+      token,
+    );
+  }
+});
