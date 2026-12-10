@@ -3,6 +3,10 @@
  * A node's main loop: lease jobs up to its capacity, run each with a
  * deadline, renew leases on a heartbeat, and report results. A job whose
  * lease the broker no longer recognises is aborted and its result dropped.
+ * A report the broker could not be reached for (an error marked
+ * `retryable`) is retried for up to `deliverForMs` while the job is still
+ * this node's; a result that never arrives is reported as a failure that
+ * still carries what the job spent.
  */
 
 /**
@@ -16,6 +20,8 @@
  *   execute: (job: any, signal: AbortSignal) => Promise<any>,
  *   log?: (msg: string) => void,
  *   now?: () => number,
+ *   deliverForMs?: number,
+ *   retryDelaysMs?: number[],
  * }} o
  */
 export const createNodeDaemon = ({
@@ -27,6 +33,8 @@ export const createNodeDaemon = ({
   execute,
   log = () => {},
   now = Date.now,
+  deliverForMs = 10 * 60_000,
+  retryDelaysMs = [1000, 2000, 5000, 10_000, 30_000],
 }) => {
   /** @type {Map<string, { job: Lease, controller: AbortController, timer: ReturnType<typeof setTimeout> }>} */
   const active = new Map();
@@ -42,6 +50,28 @@ export const createNodeDaemon = ({
   /** @type {Set<Promise<void>>} */
   const running = new Set();
 
+  /**
+   * Send a report, retrying while the broker cannot be reached.
+   * @param {() => Promise<void>} send @param {AbortController} controller
+   */
+  const deliver = async (send, controller) => {
+    const end = now() + deliverForMs;
+    for (let i = 0; ; i += 1) {
+      try {
+        return await send();
+      } catch (error) {
+        const lost = controller.signal.aborted && controller.signal.reason !== 'deadline';
+        if (!(/** @type {any} */ (error)?.retryable) || stopped || lost || now() >= end)
+          throw error;
+        if (i === 0)
+          log(`cannot reach the broker (${/** @type {Error} */ (error).message}); retrying`);
+        await new Promise((r) =>
+          setTimeout(r, retryDelaysMs[Math.min(i, retryDelaysMs.length - 1)]),
+        );
+      }
+    }
+  };
+
   /** @param {any} job */
   const launch = (job) => {
     const controller = new AbortController();
@@ -51,18 +81,34 @@ export const createNodeDaemon = ({
     );
     active.set(job.id, { job, controller, timer });
     const id = /** @type {string} */ (nodeId);
+    const lost = () => controller.signal.aborted && controller.signal.reason !== 'deadline';
+    /** @param {string} message @param {any} usage */
+    const reportFailure = (message, usage) =>
+      deliver(() => client.fail(id, job.id, job.epoch, message, usage), controller).catch((e) =>
+        log(`could not report: ${e.message}`),
+      );
     const task = (async () => {
       try {
-        const result = await execute(job, controller.signal);
-        if (controller.signal.aborted && controller.signal.reason !== 'deadline') return;
-        await client.complete(id, job.id, job.epoch, result);
-      } catch (error) {
-        if (controller.signal.aborted && controller.signal.reason !== 'deadline') return;
-        const message = error instanceof Error ? error.message : String(error);
-        log(`job ${job.id} (${job.kind}) failed on this node: ${message}`);
-        await client
-          .fail(id, job.id, job.epoch, message, error?.usage)
-          .catch((e) => log(`could not report: ${e.message}`));
+        /** @type {any} */
+        let result;
+        try {
+          result = await execute(job, controller.signal);
+        } catch (error) {
+          if (lost()) return;
+          const message = error instanceof Error ? error.message : String(error);
+          log(`job ${job.id} (${job.kind}) failed on this node: ${message}`);
+          await reportFailure(message, /** @type {any} */ (error)?.usage);
+          return;
+        }
+        if (lost()) return;
+        try {
+          await deliver(() => client.complete(id, job.id, job.epoch, result), controller);
+        } catch (error) {
+          const message = /** @type {Error} */ (error).message;
+          log(`could not deliver the result of job ${job.id}: ${message}`);
+          // The broker may never see the result: at least count what it spent.
+          await reportFailure(`could not deliver the result: ${message}`, result?.usage);
+        }
       } finally {
         clearTimeout(timer);
         active.delete(job.id);

@@ -153,3 +153,37 @@ test('stop aborts running jobs without reporting them', async () => {
   assert.equal(results.length, 0);
   assert.equal(jobStatus()[0].status, 'LEASED', 'left for the reaper or restart recovery');
 });
+
+const unreachable = () => Object.assign(new Error('cannot reach the broker'), { retryable: true });
+
+test('a result the broker cannot be reached for is retried until it is delivered', async () => {
+  const { client, jobStatus } = setup(1);
+  let downFor = 3;
+  const flaky = {
+    ...client,
+    complete: async (...a) => {
+      if (downFor-- > 0) throw unreachable();
+      return client.complete(...a);
+    },
+  };
+  const daemon = daemonFor(flaky, async () => ({ outcome: 'done' }), { retryDelaysMs: [5] });
+  await daemon.start();
+  await until(() => jobStatus()[0].status === 'DONE');
+  assert.equal(jobStatus()[0].infra_retries, 0, 'not re-run');
+  await daemon.stop();
+});
+
+test('a result that cannot be delivered still reports what the job spent', async () => {
+  const { client, store } = setup(1);
+  const refusing = {
+    ...client,
+    complete: async () => {
+      throw Object.assign(new Error('refused'), { status: 400 });
+    },
+  };
+  const usage = { model: 'm', inputTokens: 7, outputTokens: 3, costUsd: 0.5 };
+  const daemon = daemonFor(refusing, async () => ({ outcome: 'done', usage }));
+  await daemon.start();
+  await until(() => store.get('SELECT spent_micros FROM runs').spent_micros >= 500000);
+  await daemon.stop();
+});
