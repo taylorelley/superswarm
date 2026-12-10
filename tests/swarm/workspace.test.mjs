@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { git, gitOut } from '../../swarm/git.js';
@@ -64,4 +65,109 @@ test('prepare can check out a commit pushed by another job', async () => {
   const two = await ws.prepare('job_y', head);
   assert.equal(fs.readFileSync(path.join(two.dir, 'x.txt'), 'utf8'), 'x\n');
   await git(two.dir, ['status']);
+});
+
+test('a remote workspace keeps its git config private and pushes to the job URL', async () => {
+  const { exchange, base } = await fixture();
+  const originUrl = pathToFileURL(exchange).href;
+  // A second bare repo stands in for the broker's per-job push URL.
+  const pushTarget = path.join(tmpDir('swarm-push'), 'push.git');
+  await git(path.dirname(pushTarget), ['clone', '-q', '--bare', exchange, pushTarget]);
+  const pushed = [];
+  const home = tmpDir('swarm-home');
+  const options = {
+    home,
+    originUrl,
+    repoKey: repoKeyFor(originUrl),
+    gitConfig: [['http.https://broker.test/.extraHeader', 'Authorization: Bearer node_1.secret']],
+    gitEnv: { SUPERSWARM_TEST_MARKER: '1' },
+    pushUrl: (ref) => {
+      pushed.push(ref);
+      return pathToFileURL(pushTarget).href;
+    },
+  };
+  const ws = createWorkspace(options);
+  const { dir } = await ws.prepare('job_r', base);
+  assert.equal(
+    await gitOut(ws.cachePath, ['config', 'http.https://broker.test/.extraHeader']),
+    'Authorization: Bearer node_1.secret',
+  );
+  // The secret lives only in a private file the config includes, never in argv.
+  const creds = path.join(ws.cachePath, 'superswarm-credentials.config');
+  assert.equal(fs.statSync(creds).mode & 0o777, 0o600);
+  assert.ok(!fs.readFileSync(path.join(ws.cachePath, 'config'), 'utf8').includes('secret'));
+  assert.ok(fs.readFileSync(creds, 'utf8').includes('node_1.secret'));
+  // A restarted node rewrites the file without including it twice.
+  await createWorkspace(options).prepare('job_2', base);
+  assert.deepEqual(
+    (await gitOut(ws.cachePath, ['config', '--get-all', 'include.path'])).split('\n'),
+    ['superswarm-credentials.config'],
+  );
+  writeFile(dir, 'r.txt', 'r\n');
+  const head = await commitAll(dir, 'r');
+  const ref = jobRef('r1', 'job_r', 2);
+  await ws.push(dir, ref);
+  assert.deepEqual(pushed, [ref]);
+  assert.equal(await gitOut(pushTarget, ['rev-parse', ref]), head);
+  assert.equal(
+    (await git(exchange, ['rev-parse', '-q', '--verify', ref], { allowFail: true })).code,
+    1,
+  );
+});
+
+test('a push the broker cannot take yet is retried; a 4xx refusal is not', async () => {
+  const { exchange, base } = await fixture();
+  const originUrl = pathToFileURL(exchange).href;
+  const target = path.join(tmpDir('swarm-push-later'), 'push.git');
+  let tries = 0;
+  const ws = createWorkspace({
+    home: tmpDir('swarm-home'),
+    originUrl,
+    repoKey: repoKeyFor(originUrl),
+    pushUrl: () => {
+      tries += 1;
+      return pathToFileURL(target).href;
+    },
+    pushRetryMs: 60_000,
+    retryDelaysMs: [20],
+  });
+  const { dir } = await ws.prepare('job_p', base);
+  writeFile(dir, 'p.txt', 'p\n');
+  const head = await commitAll(dir, 'p');
+  const ref = jobRef('r1', 'job_p', 1);
+  // The target appears only after the first attempts fail, like a broker coming back.
+  setTimeout(() => void git(path.dirname(target), ['init', '-q', '--bare', target]), 100);
+  await ws.push(dir, ref);
+  assert.ok(tries > 1);
+  assert.equal(await gitOut(target, ['rev-parse', ref]), head);
+
+  // A broker that answers 4xx (a lost lease, say) is not asked again.
+  const refusing = http.createServer((req, res) => {
+    res.writeHead(409, { 'content-type': 'text/plain' });
+    res.end('superswarm: the lease is gone\n');
+  });
+  await new Promise((resolve) => refusing.listen(0, '127.0.0.1', resolve));
+  let refusals = 0;
+  const refused = createWorkspace({
+    home: tmpDir('swarm-home'),
+    originUrl,
+    repoKey: repoKeyFor(originUrl),
+    pushUrl: () => {
+      refusals += 1;
+      return `http://127.0.0.1:${refusing.address().port}/git/push/job_p/1/exchange.git`;
+    },
+    pushRetryMs: 60_000,
+    retryDelaysMs: [20],
+  });
+  const second = await refused.prepare('job_q', base);
+  writeFile(second.dir, 'q.txt', 'q\n');
+  await commitAll(second.dir, 'q');
+  const started = Date.now();
+  try {
+    await assert.rejects(refused.push(second.dir, jobRef('r1', 'job_q', 1)), /409/);
+  } finally {
+    refusing.close();
+  }
+  assert.equal(refusals, 1, 'a refusal is final');
+  assert.ok(Date.now() - started < 30_000);
 });
