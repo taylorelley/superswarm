@@ -1,6 +1,6 @@
 {
   "name": "superswarm",
-  "version": "2026.12.2",
+  "version": "2026.12.3",
   "description": "Superagent fork with a durable, distributed swarm execution backend for OpenCode",
   "type": "module",
   "repository": {
