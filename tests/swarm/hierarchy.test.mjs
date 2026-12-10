@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore } from '../../swarm/store.js';
-import { checkBudget } from '../../swarm/records.js';
+import { checkBudget, insertJob } from '../../swarm/records.js';
 import { createScheduler } from '../../swarm/scheduler.js';
 import {
   applyJobResult,
@@ -757,4 +757,44 @@ test('accept goes to a human when another task now holds the same files', () => 
   const t = h.store.get('SELECT * FROM tasks WHERE id = ?', a);
   assert.equal(t.status, 'ESCALATED');
   assert.match(t.reason, new RegExp(`task ${b.n} now holds its files`));
+});
+
+test("accept goes to a human while an epic's running final fix holds the same files", () => {
+  const h = setup();
+  const t1 = h.taskRow('cli', 1).id;
+  h.finish(
+    h.leaseOne('IMPLEMENT', (j) => j.taskId === t1),
+    { outcome: 'done', headSha: SHA('h'), sessionID: 's', report: 'r' },
+  );
+  for (let round = 0; round <= 5; round += 1) {
+    const review = h.leaseOne(
+      null,
+      (j) => j.taskId === t1 && ['REVIEW', 'RE_REVIEW'].includes(j.kind),
+    );
+    h.finish(review, { outcome: 'changes', findings: 'Important: naming' });
+    if (round < 5) {
+      h.finish(
+        h.leaseOne('FIX', (j) => j.taskId === t1),
+        { outcome: 'done', headSha: SHA('h'), sessionID: 's', report: 'r' },
+      );
+    }
+  }
+  assert.equal(h.taskRow('cli', 1).status, 'ESCALATED');
+  // A final fix of another epic, leased and holding a lock over the task's file.
+  const core = h.epicRow('core');
+  const fixId = insertJob(h.store, 5_000, {
+    runId: 'r1',
+    epicId: core.id,
+    kind: 'FINAL_FIX',
+    agent: 'implementer',
+    input: { writeGlobs: ['src/cli/**'] },
+  });
+  h.store.run("UPDATE jobs SET status = 'LEASED' WHERE id = ?", fixId);
+  h.finish(h.leaseOne('ADJUDICATE'), {
+    outcome: 'decided',
+    decision: { decision: 'accept', ruling: 'a — b — c' },
+  });
+  const t = h.taskRow('cli', 1);
+  assert.equal(t.status, 'ESCALATED');
+  assert.match(t.reason, /epic core's final fix now holds its files/);
 });

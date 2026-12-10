@@ -421,22 +421,35 @@ const onAdjudicate = (store, at, job, r) => {
         human(`${was}; the lead accepted a merge conflict, which needs the plan fixed`);
         return;
       }
-      // Escalating gave up the task's write lock; another task may hold it now.
+      // Escalating gave up the task's write lock; another task, or an epic's
+      // running final fix, may hold it now (the scheduler's lock holders).
       const globs = /** @type {string[]} */ (JSON.parse(task.write_globs));
+      const overlaps = (/** @type {string[]} */ held) =>
+        held.some((h) => globs.some((g) => globsOverlap(g, h)));
       const holder = store
         .all(
           `SELECT n, write_globs FROM tasks WHERE id != ? AND status IN (${UNMERGED_WORK.map(() => '?').join(', ')})`,
           task.id,
           ...UNMERGED_WORK,
         )
-        .find((o) =>
-          JSON.parse(o.write_globs).some((/** @type {string} */ h) =>
-            globs.some((g) => globsOverlap(g, h)),
-          ),
-        );
+        .find((o) => overlaps(JSON.parse(o.write_globs)));
+      const finalFix = holder
+        ? null
+        : store
+            .all(
+              `SELECT e.slug, j.input_json FROM jobs j JOIN epics e ON e.id = j.epic_id
+               WHERE j.status = 'LEASED' AND j.kind = 'FINAL_FIX'`,
+            )
+            .find((f) => overlaps(JSON.parse(f.input_json).writeGlobs ?? []));
       if (holder) {
         human(
           `${was}; the lead accepted the task, but task ${holder.n} now holds its files; retry this task after task ${holder.n} merges`,
+        );
+        return;
+      }
+      if (finalFix) {
+        human(
+          `${was}; the lead accepted the task, but epic ${finalFix.slug}'s final fix now holds its files; retry this task after that fix lands`,
         );
         return;
       }
