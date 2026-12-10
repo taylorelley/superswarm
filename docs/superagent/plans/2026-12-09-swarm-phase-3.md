@@ -1316,12 +1316,12 @@ git commit -m "feat(swarm): serve the exchange repo over git smart-HTTP with a r
     - `POST /node/v1/join` `{ token, name, maxAgentJobs, maxVerify, versions, replace }` → `{ nodeId, credential, replaced, protocol, version }`.
     - `POST /node/v1/register` → `{ nodeId, name, settings: jobSettings() }`; `lease` `{ capacity }` → `{ jobs }` (capped at the node's registered `maxAgentJobs`); `heartbeat` `{ leases }`; `complete` `{ jobId, epoch, result }`; `fail` `{ jobId, epoch, error, usage }`. All need the node credential (else 401) and the protocol header (else 426, before the body is read).
     - `complete` checks a non-null `result.ref` is the job's own ref and already holds `result.headSha` in the exchange repo (else 400); a stale lease is 409. Reported usage goes through `cleanUsage` on both `complete` and `fail`.
-    - `/git/…`: node credential (else 401 with `WWW-Authenticate`), then `parseGitPath` (else 404); a push needs the lease at that epoch (else 409, logged as `refused a push from node <name> for job <id> epoch <n>: …`) and runs with that job's ref as `SWARM_ALLOWED_REF`.
+    - `/git/…`: node credential (else 401 with `WWW-Authenticate`), then `parseGitPath` (else 404); a push needs the lease at that epoch (else 409, logged as `refused a push from node <name> for job <id> epoch <n>: …`) and runs with that job's ref as `SWARM_ALLOWED_REF`. When git has finished, the lease is checked again: if the node lost it while the push was arriving (expiry, revoke), and no accepted result names the ref, the ref is deleted and `dropped the push from node <name> for job <id> epoch <n>: …` is logged. A job ref in the exchange repo therefore always comes from a push that finished under its lease. `onPushed(jobId, epoch)`, an optional setting, runs just before that check; tests use it to lose a lease mid-push.
   - `cleanUsage(usage) → { costUsd, inputTokens, outputTokens, model } | undefined`: non-numbers and negatives become 0, tokens are rounded.
   - `fetchPeerCert(url) → { cert, fingerprint }`: the certificate a broker presents, unverified, for a joining node to compare with its token.
   - `createRemoteClient({ url, cert, fingerprint, nodeId?, credential?, timeoutMs? })` with `hello`, `join`, `register` (keeps the sent `settings`, read with `settings()`), `lease`, `heartbeat`, `complete`, `fail` — the local client's shape. It trusts only `cert` and checks the fingerprint in `checkServerIdentity`. An IPv6 URL (`https://[::1]:…`) connects to the bare address, and an IP address gets no SNI name. Broker errors are `BrokerError` with `status`, and `retryable` for a 5xx. Network errors, and a reply cut off after its headers, read `cannot reach <url>: …` or `closed the connection mid-answer` and are `retryable`, so a caller never waits on a request that cannot settle.
   - `endpoint(url) → { host, port, servername }`, exported for its test.
-  - `tests/swarm/helpers/remote-broker.mjs`: `remoteBroker(t)` (a real exchange repo, a run `r1` of two tasks writing `a.js` and `b.js`, the server on 127.0.0.1, `invite()`, `enroll(name)`, `closeRemote()`), `task`, `JOB_SETTINGS`.
+  - `tests/swarm/helpers/remote-broker.mjs`: `remoteBroker(t, { onPushed? })` (a real exchange repo, a run `r1` of two tasks writing `a.js` and `b.js`, the server on 127.0.0.1, `invite()`, `enroll(name)`, `closeRemote()`), `task`, `JOB_SETTINGS`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1371,7 +1371,7 @@ export const JOB_SETTINGS = {
   pollMs: 100,
 };
 
-export const remoteBroker = async (t) => {
+export const remoteBroker = async (t, { onPushed } = {}) => {
   const repo = await makeRepo();
   const baseSha = await gitOut(repo, ['rev-parse', 'HEAD']);
   const swarmDir = path.join(repo, '.swarm');
@@ -1411,6 +1411,7 @@ export const remoteBroker = async (t) => {
     jobSettings: () => JOB_SETTINGS,
     log: (m) => logs.push(m),
     now: () => clock.t,
+    onPushed: (jobId, epoch) => onPushed?.({ scheduler, jobId, epoch }),
   });
   let closed = false;
   const closeRemote = async () => {
@@ -1724,6 +1725,42 @@ test('a reply cut off mid-body is a retryable error, not a hang', async (t) => {
     (e) => e.retryable === true && /mid-answer/.test(e.message),
   );
 });
+
+test('a push that loses its lease while git receives it leaves no ref behind', async (t) => {
+  let revokeDuringPush = false;
+  const b = await remoteBroker(t, {
+    // The push passed the lease check at its start; the node is revoked
+    // before the broker looks again.
+    onPushed: ({ scheduler }) => {
+      if (revokeDuringPush) scheduler.revokeNode('n1');
+    },
+  });
+  const n = b.enroll('n1');
+  await n.client.register({ maxAgentJobs: 2, maxVerify: 1, versions: {} });
+  const [job] = await n.client.lease(n.nodeId, 1);
+  const work = tmpDir('swarm-node-work');
+  const clone = path.join(work, 'c');
+  await git(work, ['clone', '-q', '--filter=blob:none', `${b.url}/git/exchange.git`, clone], {
+    env: n.gitEnv,
+  });
+  writeFile(clone, 'a.js', 'one\n');
+  await commitAll(clone, 'task 1');
+  const ref = jobRef('r1', job.id, job.epoch);
+  const url = `${b.url}/git/push/${job.id}/${job.epoch}/exchange.git`;
+
+  // Held throughout: the ref stays.
+  await git(clone, ['push', url, `HEAD:${ref}`], { env: n.gitEnv });
+  assert.ok(await gitOut(b.exchange, ['rev-parse', ref]));
+
+  // Lost mid-push: the ref the push made is deleted.
+  writeFile(clone, 'a.js', 'two\n');
+  await commitAll(clone, 'task 1 again');
+  revokeDuringPush = true;
+  await git(clone, ['push', '-f', url, `HEAD:${ref}`], { env: n.gitEnv, allowFail: true });
+  const left = await git(b.exchange, ['rev-parse', '-q', '--verify', ref], { allowFail: true });
+  assert.notEqual(left.code, 0, 'no ref left from a push whose lease was lost');
+  assert.ok(b.logs.some((m) => /dropped the push from node n1/.test(m)));
+});
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -1788,6 +1825,7 @@ const httpError = (status, message) => Object.assign(new Error(message), { statu
  *   onChange?: () => void,
  *   log?: (msg: string) => void,
  *   now?: () => number,
+ *   onPushed?: (jobId: string, epoch: number) => void,
  * }} o
  * @returns {Promise<{ server: https.Server, port: number, close: () => Promise<void> }>}
  */
@@ -1806,6 +1844,9 @@ export const startRemoteServer = ({
   onChange = () => {},
   log = () => {},
   now = Date.now,
+  // Called when a push's git process has exited, before its lease is checked
+  // again; tests use it to lose the lease mid-push.
+  onPushed = () => {},
 }) => {
   const hooksDir = ensureGitHooks(swarmDir);
 
@@ -1835,6 +1876,32 @@ export const startRemoteServer = ({
       node.id,
       epoch,
     );
+
+  /**
+   * After a push, keep its ref only if the node still holds the lease, or the
+   * job's accepted result names that ref. A push that passed the check at its
+   * start can lose its lease (expiry, revoke) while git is still receiving
+   * it; the ref it then created is deleted, so a job ref in the exchange repo
+   * always comes from a push that finished under its lease.
+   * @param {any} node @param {string} jobId @param {number} epoch @param {string} ref
+   */
+  const fencePush = async (node, jobId, epoch, ref) => {
+    if (leaseHeld(node, jobId, epoch)) return;
+    if (
+      store.get(
+        "SELECT 1 FROM jobs WHERE id = ? AND status = 'DONE' AND result_ref = ?",
+        jobId,
+        ref,
+      )
+    )
+      return;
+    const found = await git(exchange, ['rev-parse', '-q', '--verify', ref], { allowFail: true });
+    if (found.code !== 0) return;
+    await git(exchange, ['update-ref', '-d', ref, found.stdout.trim()], { allowFail: true });
+    log(
+      `dropped the push from node ${node.name} for job ${jobId} epoch ${epoch}: it lost the lease while the push arrived`,
+    );
+  };
 
   /**
    * A remote result may name only its own job's ref, and that ref must
@@ -1939,6 +2006,10 @@ export const startRemoteServer = ({
           nodeId: node.id,
           allowedRef,
         });
+        if (what.push && allowedRef) {
+          onPushed(what.jobId, what.epoch);
+          await fencePush(node, what.jobId, what.epoch, allowedRef);
+        }
         return undefined;
       }
 
@@ -2229,6 +2300,7 @@ Replace the whole of `tests/swarm/workspace.test.mjs` with:
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { git, gitOut } from '../../swarm/git.js';
@@ -2367,6 +2439,36 @@ test('a push the broker cannot take yet is retried; a 4xx refusal is not', async
   await ws.push(dir, ref);
   assert.ok(tries > 1);
   assert.equal(await gitOut(target, ['rev-parse', ref]), head);
+
+  // A broker that answers 4xx (a lost lease, say) is not asked again.
+  const refusing = http.createServer((req, res) => {
+    res.writeHead(409, { 'content-type': 'text/plain' });
+    res.end('superswarm: the lease is gone\n');
+  });
+  await new Promise((resolve) => refusing.listen(0, '127.0.0.1', resolve));
+  let refusals = 0;
+  const refused = createWorkspace({
+    home: tmpDir('swarm-home'),
+    originUrl,
+    repoKey: repoKeyFor(originUrl),
+    pushUrl: () => {
+      refusals += 1;
+      return `http://127.0.0.1:${refusing.address().port}/git/push/job_p/1/exchange.git`;
+    },
+    pushRetryMs: 60_000,
+    retryDelaysMs: [20],
+  });
+  const second = await refused.prepare('job_q', base);
+  writeFile(second.dir, 'q.txt', 'q\n');
+  await commitAll(second.dir, 'q');
+  const started = Date.now();
+  try {
+    await assert.rejects(refused.push(second.dir, jobRef('r1', 'job_q', 1)), /409/);
+  } finally {
+    refusing.close();
+  }
+  assert.equal(refusals, 1, 'a refusal is final');
+  assert.ok(Date.now() - started < 30_000);
 });
 ```
 
@@ -5358,7 +5460,10 @@ Edit `docs/swarm.md`:
      lease epoch; the broker refuses it unless that node holds that lease, and
      a hook refuses any ref but that job's result ref (deletes included). A
      node cut off long enough to lose its lease finds its late push and result
-     refused, and the job has already been run elsewhere.
+     refused, and the job has already been run elsewhere. A push that loses
+     its lease while it is still arriving (the lease expires, or the node is
+     revoked) is checked again when git finishes, and the ref it made is
+     deleted.
    - What a node reports is not trusted for merging: the merge queue, on the
      broker's machine, re-runs the scope check and the checks before anything
      lands.
