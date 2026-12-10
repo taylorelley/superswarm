@@ -291,7 +291,9 @@ export const main = async (argv) => {
       console.log(
         r.kind === 'task'
           ? `task ${r.n} queued again from scratch`
-          : 'epic queued for its final review again',
+          : r.replanned
+            ? 'epic queued to be planned again'
+            : 'epic queued for its final review again',
       );
       return 0;
     }

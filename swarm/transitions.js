@@ -656,7 +656,7 @@ export const retryEntity = (store, at, id) =>
         insertJob(store, at, planEpicJob(store, getEpic(store, id)));
         emit(store, at, epic.run_id, 'EPIC', id, 'RETRIED');
         resumeIfPaused(store, at, epic.run_id);
-        return { kind: /** @type {const} */ ('epic') };
+        return { kind: /** @type {const} */ ('epic'), replanned: true };
       }
       setEpic(store, at, id, {
         status: 'FINAL_REVIEW',

@@ -187,7 +187,7 @@ test('an epic plan that writes outside the epic escalates; retry plans again', (
   const core = h.epicRow('core');
   assert.equal(core.status, 'ESCALATED');
   assert.match(core.reason, /outside this epic's paths/);
-  retryEntity(h.store, 5_000, core.id);
+  assert.deepEqual(retryEntity(h.store, 5_000, core.id), { kind: 'epic', replanned: true });
   assert.equal(h.epicRow('core').status, 'PLANNING');
   assert.equal(h.leaseOne('PLAN_EPIC').input.slug, 'core');
 });
