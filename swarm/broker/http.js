@@ -22,14 +22,26 @@ export const startHttp = ({ broker, token, onShutdown, version }) => {
   const routes = [
     ['GET', /^\/api\/health$/, () => ({ ok: true, version, pid: process.pid })],
     ['GET', /^\/api\/status$/, () => broker.status()],
+    ['GET', /^\/api\/runs\/([\w.-]+)$/, (m) => broker.run(m[1])],
     [
       'POST',
       /^\/api\/runs$/,
-      (_m, body) => broker.startRun({ planPath: String(body.planPath ?? '') }),
+      (_m, body) =>
+        broker.startRun({ planPath: String(body.planPath ?? ''), budget: body.budget ?? {} }),
     ],
     ['POST', /^\/api\/runs\/([\w.-]+)\/pause$/, (m) => ({ ok: broker.pause(m[1]) })],
-    ['POST', /^\/api\/runs\/([\w.-]+)\/resume$/, async (m) => ({ ok: await broker.resume(m[1]) })],
-    ['POST', /^\/api\/runs\/([\w.-]+)\/cancel$/, (m) => ({ ok: broker.cancel(m[1]) })],
+    [
+      'POST',
+      /^\/api\/runs\/([\w.-]+)\/resume$/,
+      async (m, body) => ({
+        ok: await broker.resume(m[1], {
+          addUsd: body.addUsd,
+          addTokens: body.addTokens,
+        }),
+      }),
+    ],
+    ['POST', /^\/api\/runs\/([\w.-]+)\/stack$/, (m) => broker.stack(m[1])],
+    ['POST', /^\/api\/runs\/([\w.-]+)\/cancel$/, async (m) => ({ ok: await broker.cancel(m[1]) })],
     ['POST', /^\/api\/runs\/([\w.-]+)\/sync$/, (m) => broker.sync(m[1])],
     ['POST', /^\/api\/retry\/([\w-]+)$/, (m) => broker.retry(m[1])],
     [

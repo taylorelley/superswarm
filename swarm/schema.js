@@ -3,10 +3,11 @@
  * The blackboard schema. One SQLite database per repository, at
  * `.swarm/swarm.db`, written only by the broker process. Status lists
  * include the states later phases use (epic planning, approval), so adding
- * those phases needs no table rebuild.
+ * those phases needs no table rebuild. `SCHEMA_SQL` is version 1; each
+ * later version is a list of `ALTER TABLE` statements in `MIGRATIONS`.
  */
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -147,3 +148,37 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
 `;
+
+/** Statements that take the schema from version `n - 1` to `n`. */
+export const MIGRATIONS = /** @type {Record<number, string[]>} */ ({
+  2: [
+    // Epics as the run plan declares them, and where integration put them.
+    'ALTER TABLE epics ADD COLUMN goal TEXT',
+    "ALTER TABLE epics ADD COLUMN write_globs TEXT NOT NULL DEFAULT '[]'",
+    'ALTER TABLE epics ADD COLUMN verify_cmd TEXT',
+    'ALTER TABLE epics ADD COLUMN plan_path TEXT',
+    'ALTER TABLE epics ADD COLUMN plan_text TEXT',
+    'ALTER TABLE epics ADD COLUMN priority INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE epics ADD COLUMN run_sha TEXT',
+    'ALTER TABLE epics ADD COLUMN integrated_at INTEGER',
+    // Lead rulings a task has had.
+    'ALTER TABLE tasks ADD COLUMN adjudications INTEGER NOT NULL DEFAULT 0',
+    // The branch the run started from, an approved contract change waiting for
+    // the merge queue, whether the 80% budget warning went out, and the run's
+    // policy as it was when it started.
+    'ALTER TABLE runs ADD COLUMN base_ref TEXT',
+    'ALTER TABLE runs ADD COLUMN pending_contract TEXT',
+    'ALTER TABLE runs ADD COLUMN budget_warned INTEGER NOT NULL DEFAULT 0',
+    // Per-run policy fixed at start: { adjudicate, maxAdjudications }.
+    "ALTER TABLE runs ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}'",
+    // Phase 1 recorded where each epic integrated only in its INTEGRATED event.
+    `UPDATE epics SET
+       run_sha = (SELECT json_extract(payload, '$.runSha') FROM events
+                  WHERE entity = 'EPIC' AND entity_id = epics.id AND type = 'INTEGRATED'
+                  ORDER BY seq DESC LIMIT 1),
+       integrated_at = (SELECT at FROM events
+                        WHERE entity = 'EPIC' AND entity_id = epics.id AND type = 'INTEGRATED'
+                        ORDER BY seq DESC LIMIT 1)
+     WHERE status = 'INTEGRATED' AND run_sha IS NULL`,
+  ],
+});

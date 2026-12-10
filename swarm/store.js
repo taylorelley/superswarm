@@ -5,7 +5,7 @@
  * retry logic; `busy_timeout` covers readers such as tests and `status`.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { SCHEMA_SQL, SCHEMA_VERSION } from './schema.js';
+import { SCHEMA_SQL, SCHEMA_VERSION, MIGRATIONS } from './schema.js';
 
 /**
  * @typedef {object} Store
@@ -64,22 +64,35 @@ export const openStore = (file) => {
   };
 };
 
-/** @param {DatabaseSync} db */
+/**
+ * Create the version 1 tables, then run every migration the file has not
+ * had yet, each in its own transaction.
+ * @param {DatabaseSync} db
+ */
 const migrate = (db) => {
   db.exec(SCHEMA_SQL);
   const row = /** @type {{ value: string } | undefined} */ (
     db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()
   );
-  if (!row) {
-    db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?)").run(
-      String(SCHEMA_VERSION),
-    );
-    return;
-  }
-  if (Number(row.value) > SCHEMA_VERSION) {
+  const current = row ? Number(row.value) : 1;
+  if (current > SCHEMA_VERSION) {
     throw new Error(
-      `.swarm/swarm.db uses schema ${row.value}, newer than this superswarm ` +
+      `.swarm/swarm.db uses schema ${current}, newer than this superswarm ` +
         `(${SCHEMA_VERSION}); upgrade superswarm`,
     );
+  }
+  for (let version = current + 1; version <= SCHEMA_VERSION; version += 1) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const statement of MIGRATIONS[version] ?? []) db.exec(statement);
+      db.prepare(
+        "INSERT INTO meta (key, value) VALUES ('schema_version', ?) " +
+          'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      ).run(String(version));
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   }
 };

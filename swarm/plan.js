@@ -11,7 +11,6 @@
 
 export class PlanError extends Error {}
 
-const FENCE = /^```/;
 const TASK_HEADING = /^#+[ \t]+Task[ \t]+(\d+)\b[ \t]*[:.\-—]?[ \t]*(.*)$/;
 const ANY_HEADING = /^#+\s/;
 const DEPS_HEADING = /^#+\s+Task Order & Dependencies\s*$/;
@@ -19,11 +18,43 @@ const FILE_LINE = /^\s*[-*]\s*(?:Create|Modify|Test|Delete):\s*`([^`]+)`/;
 const VERIFY_LINE = /^\*\*Verify:\*\*\s*`([^`]+)`/;
 
 /**
+ * Track code fences the way CommonMark does: a fence opens with three or
+ * more backticks or tildes (up to three spaces in), and closes only on the
+ * same character, at least as long, with nothing after it. So a four-backtick
+ * block that shows a plan with its own three-backtick blocks stays one block.
+ * @returns {{ readonly inFence: boolean, step(line: string): boolean }}
+ *   `step` feeds a line and returns true when it opens or closes a fence.
+ */
+export const createFenceTracker = () => {
+  /** @type {string | null} */
+  let open = null;
+  return {
+    get inFence() {
+      return open !== null;
+    },
+    step(line) {
+      const m = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+      if (!m) return false;
+      if (open === null) {
+        if (m[1][0] === '`' && m[2].includes('`')) return false;
+        open = m[1];
+        return true;
+      }
+      if (m[1][0] === open[0] && m[1].length >= open.length && !m[2].trim()) {
+        open = null;
+        return true;
+      }
+      return false;
+    },
+  };
+};
+
+/**
  * @param {string} text
  * @returns {Plan}
  */
 export const parsePlan = (text) => {
-  const lines = text.split('\n');
+  const lines = text.split(/\r?\n/);
   const titleLine = lines.find((line) => /^#\s+/.test(line));
   const title = titleLine ? titleLine.replace(/^#\s+/, '').trim() : 'Untitled plan';
 
@@ -31,18 +62,17 @@ export const parsePlan = (text) => {
   const sections = [];
   /** @type {Map<number, number[]>} */
   const deps = new Map();
-  let inFence = false;
+  const fence = createFenceTracker();
   let inDeps = false;
   /** @type {(typeof sections)[number] | null} */
   let current = null;
 
   for (const line of lines) {
-    if (FENCE.test(line)) {
-      inFence = !inFence;
+    if (fence.step(line)) {
       current?.lines.push(line);
       continue;
     }
-    if (!inFence) {
+    if (!fence.inFence) {
       const heading = line.match(TASK_HEADING);
       if (heading) {
         current = {

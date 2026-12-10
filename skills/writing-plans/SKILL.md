@@ -196,6 +196,70 @@ task is done. A swarm run (`superagent:swarm-execution`) runs it on the
 task's commits and again on the merged tree; other executors may ignore it.
 Give it when the task has a fast, specific check.
 
+## Run Plans: the Epic Layer (swarm only)
+
+When the work spans several independent areas (roughly: more than ~15 tasks,
+or parts that different people would own), write a **run plan** instead of
+one long task plan. A run plan names **epics**, not tasks; superswarm runs
+each epic on its own branch, plans it (or uses the task plan you name),
+reviews it as a whole, and finishes the run as one stacked PR per epic.
+Only `superagent:swarm-execution` reads run plans; every other executor
+needs a flat plan.
+
+````markdown
+# [Feature] Run Plan
+
+**Goal:** [one sentence]
+
+## Contracts
+
+### Contract: `src/contracts/invoice.js`
+
+```js
+// The shared types and signatures every epic builds against.
+export const INVOICE_FIELDS = ['id', 'amount', 'due'];
+```
+
+## Epics
+
+### Epic core: Invoice model
+
+**Depends on:** —
+**Writes:** `src/core/**`, `tests/core/**`
+**Verify:** `npm test -- core`
+
+What this epic delivers, in a paragraph: the lead plans its tasks from this.
+
+### Epic api: Invoice API
+
+**Depends on:** core
+**Writes:** `src/api/**`, `tests/api/**`
+**Plan:** `docs/superagent/plans/2026-12-09-invoice-api.md`
+
+Expose the model over HTTP.
+````
+
+Rules (superswarm rejects a run plan that breaks them):
+
+- **Slugs** are lowercase letters, digits and dashes. `Depends on` lists slugs
+  or `—`. No cycles.
+- **Writes** are the only paths the epic's tasks may change. Two epics that
+  can run at the same time (neither depends on the other) must not share
+  paths.
+- **Contracts** are whole files, given in full in the code block under their
+  heading. They are committed before any epic starts and no task may change
+  them; only the run's architect can, when a lead asks. No epic's `Writes`
+  may cover a contract.
+- **Plan** is optional: a flat task plan for that epic, in this skill's
+  format, whose `Files:` stay inside the epic's `Writes`, and which must be
+  inside the repository. It is checked mechanically when the run starts, not
+  reviewed by `plan-reviewer`. Without it the epic's lead writes one when the
+  epic starts, and only that lead-written plan is reviewed by `plan-reviewer`.
+- **Verify** is optional: a check every tree merged into the epic must pass.
+
+Your human partner approves the run plan once. Epic task plans the leads write are reviewed
+by `plan-reviewer`, not by your human partner.
+
 ## Execution Handoff
 
 After saving the plan, offer execution choice:
@@ -206,7 +270,7 @@ After saving the plan, offer execution choice:
 
 **2. Inline Execution** - Execute tasks in this session using executing-plans, batch execution with checkpoints
 
-**3. Swarm (OpenCode)** - superswarm runs the plan in the background on parallel workers, reviews and merges each task, and survives restarts; the result is a `swarm/<run>` branch
+**3. Swarm (OpenCode)** - superswarm runs the plan in the background on parallel workers, reviews and merges each task, and survives restarts; the result is a `swarm/<run>` branch (a run plan is swarm-only and finishes as one stacked PR per epic)
 
 **Which approach?"**
 

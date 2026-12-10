@@ -3,12 +3,22 @@
  * The task and epic state machine: what a finished job, a merge or an
  * integration means. Superagent's policy lives here: review after every
  * task, fix rounds 1–3 resume the implementer, 4–5 go to implementer-deep,
- * then escalate; one final review with one final fix round per epic.
+ * then the lead rules (ADJUDICATE) and, failing that, a human; one final
+ * review with one final fix round per epic. Epics start when the epics
+ * they depend on are integrated, and plan themselves (PLAN_EPIC) if the run
+ * plan did not name a task plan.
  */
+import { globMatches, globsOverlap } from '../core/ownership.js';
+import { parsePlan, criticalPathLengths } from './plan.js';
+import { checkEpicPlan, globWithin } from './run-plan.js';
+import { leadDecisionProblems, architectDecisionProblems } from './decisions.js';
 import {
   AGENT_FOR,
   REVIEW_BOOST,
+  JUDGMENT_PRIORITY,
+  EPIC_WEIGHT,
   emit,
+  finalFixGlobs,
   insertJob,
   setTask,
   setEpic,
@@ -16,10 +26,17 @@ import {
   getTask,
   getEpic,
   getRun,
+  budgetUse,
   escalateTask,
   escalateEpic,
   checkRunStall,
   implementInput,
+  insertTasks,
+  releaseReadyTasks,
+  startEpic,
+  planEpicJob,
+  runContracts,
+  UNMERGED_WORK,
 } from './records.js';
 
 /** @typedef {import('./store.js').Store} Store */
@@ -74,7 +91,7 @@ const needsFix = (store, at, task, findings) => {
     agent: round <= RESUME_ROUNDS ? AGENT_FOR.FIX : AGENT_FOR.FIX_DEEP,
     priority: task.priority + REVIEW_BOOST,
     input: {
-      ...implementInput(task),
+      ...implementInput(store, task),
       startSha: task.head_sha ?? task.fork_sha,
       forkSha: task.fork_sha,
       round,
@@ -142,13 +159,7 @@ const onFinalReview = (store, at, job, r) => {
     setEpic(store, at, epic.id, { status: 'INTEGRATING' });
     return;
   }
-  const writeGlobs = [
-    ...new Set(
-      store
-        .all('SELECT write_globs FROM tasks WHERE epic_id = ?', epic.id)
-        .flatMap((t) => JSON.parse(t.write_globs)),
-    ),
-  ];
+  const writeGlobs = finalFixGlobs(store, epic.id);
   setEpic(store, at, epic.id, { status: 'FINAL_FIX', final_findings: r.findings });
   insertJob(store, at, {
     runId: epic.run_id,
@@ -162,7 +173,8 @@ const onFinalReview = (store, at, job, r) => {
       startSha: epic.tip_sha,
       forkSha: epic.tip_sha,
       writeGlobs,
-      verify: null,
+      protectedGlobs: runContracts(store, epic.run_id),
+      verify: epic.verify_cmd ?? null,
     },
   });
 };
@@ -198,6 +210,347 @@ const onFinalFix = (store, at, job, r) => {
   });
 };
 
+/** PLAN_EPIC: the lead's task plan, already approved by plan-reviewer on the node. @param {Store} store @param {number} at @param {any} job @param {any} r */
+const onPlanEpic = (store, at, job, r) => {
+  const epic = getEpic(store, job.epic_id);
+  if (!epic || epic.status !== 'PLANNING') return;
+  if (r.outcome !== 'approved') {
+    escalateEpic(
+      store,
+      at,
+      epic.id,
+      `its task plan was not approved after ${r.rounds ?? '?'} round(s): ${firstLine(r.findings)}`,
+    );
+    return;
+  }
+  let plan;
+  try {
+    plan = parsePlan(r.planText);
+  } catch (error) {
+    escalateEpic(
+      store,
+      at,
+      epic.id,
+      `the lead's task plan does not parse: ${/** @type {Error} */ (error).message}`,
+    );
+    return;
+  }
+  const problems = checkEpicPlan(plan, {
+    writeGlobs: JSON.parse(epic.write_globs),
+    contracts: runContracts(store, epic.run_id),
+  });
+  if (problems.length) {
+    escalateEpic(store, at, epic.id, `the lead's task plan breaks the run plan: ${problems[0]}`);
+    return;
+  }
+  insertTasks(store, at, {
+    runId: epic.run_id,
+    epicId: epic.id,
+    tasks: plan.tasks,
+    basePriority: (epic.priority - 1) * EPIC_WEIGHT,
+    lengths: criticalPathLengths(plan.tasks),
+  });
+  setEpic(store, at, epic.id, { status: 'EXECUTING', plan_text: r.planText });
+  emit(store, at, epic.run_id, 'EPIC', epic.id, 'PLANNED', {
+    tasks: plan.tasks.length,
+    rounds: r.rounds ?? 1,
+  });
+  releaseReadyTasks(store, at, epic.id);
+};
+
+/**
+ * Start a task again from the epic's tip with fresh state, optionally with
+ * changed fields (a revised brief).
+ * @param {Store} store @param {number} at @param {any} task @param {Record<string, unknown>} [fields]
+ */
+const restartTask = (store, at, task, fields = {}) => {
+  store.run(
+    `UPDATE jobs SET status = 'CANCELLED', updated_at = ?
+     WHERE task_id = ? AND status IN ('BLOCKED', 'READY', 'LEASED')`,
+    at,
+    task.id,
+  );
+  const next = {
+    ...fields,
+    status: 'READY',
+    reason: null,
+    fix_round: 0,
+    fork_sha: null,
+    head_sha: null,
+    agent_session: null,
+    agent_node: null,
+    report: null,
+    findings: null,
+    queued_at: null,
+  };
+  setTask(store, at, task.id, next);
+  insertJob(store, at, {
+    runId: task.run_id,
+    epicId: task.epic_id,
+    taskId: task.id,
+    kind: 'IMPLEMENT',
+    agent: AGENT_FOR.IMPLEMENT,
+    priority: task.priority,
+    input: implementInput(store, { ...task, ...next }),
+  });
+};
+
+/** Replace `task` with `parts`, run in order; its dependents wait for the last part. @param {Store} store @param {number} at @param {any} task @param {import('./decisions.js').SplitTask[]} parts */
+const splitTask = (store, at, task, parts) => {
+  const maxN = store.get('SELECT MAX(n) AS m FROM tasks WHERE epic_id = ?', task.epic_id).m;
+  const ids = insertTasks(store, at, {
+    runId: task.run_id,
+    epicId: task.epic_id,
+    tasks: parts.map((p, i) => ({
+      n: maxN + 1 + i,
+      title: p.title,
+      brief: p.brief,
+      writeGlobs: [...new Set(p.files)],
+      readGlobs: [],
+      verify: p.verify === undefined ? task.verify_cmd : p.verify,
+      deps: i ? [maxN + i] : [],
+    })),
+    basePriority: task.priority - 1,
+    lengths: new Map(),
+  });
+  const last = ids.get(maxN + parts.length);
+  store.run(
+    'UPDATE task_deps SET depends_on_task_id = ? WHERE depends_on_task_id = ?',
+    last,
+    task.id,
+  );
+  setTask(store, at, task.id, {
+    status: 'CANCELLED',
+    reason: `split by the lead into tasks ${maxN + 1}–${maxN + parts.length}`,
+  });
+  releaseReadyTasks(store, at, task.epic_id);
+};
+
+/** The lead gave up on an epic: stop all of it and wait for a human. @param {Store} store @param {number} at @param {string} epicId @param {string} reason */
+const abortEpic = (store, at, epicId, reason) => {
+  const epic = getEpic(store, epicId);
+  setEpic(store, at, epicId, { status: 'ABORTED', reason });
+  store.run(
+    `UPDATE jobs SET status = 'CANCELLED', updated_at = ?
+     WHERE epic_id = ? AND status IN ('BLOCKED', 'READY', 'LEASED')`,
+    at,
+    epicId,
+  );
+  store.run(
+    `UPDATE tasks SET status = 'CANCELLED', updated_at = ?
+     WHERE epic_id = ? AND status NOT IN ('MERGED', 'CANCELLED')`,
+    at,
+    epicId,
+  );
+  emit(store, at, epic.run_id, 'EPIC', epicId, 'ABORTED', { reason });
+};
+
+/** How many contract changes a run has published, so a decision can tell it read stale contracts. @param {Store} store @param {string} runId */
+const contractVersion = (store, runId) =>
+  store.get(
+    "SELECT COUNT(*) AS c FROM events WHERE run_id = ? AND type = 'CONTRACT_CHANGED'",
+    runId,
+  ).c;
+
+/** ADJUDICATE: the lead's ruling on an escalated task. @param {Store} store @param {number} at @param {any} job @param {any} r */
+const onAdjudicate = (store, at, job, r) => {
+  const task = getTask(store, job.task_id);
+  if (!task || task.status !== 'ESCALATED') return;
+  const was = job.input.reason;
+  const human = (/** @type {string} */ why) =>
+    escalateTask(store, at, task.id, why, { adjudicate: false });
+  const d = r.decision;
+  const problems = d === null && r.problems?.length ? r.problems : leadDecisionProblems(d);
+  if (problems.length) {
+    human(`${was}; the lead's ruling was invalid: ${problems[0]}`);
+    return;
+  }
+  const epic = getEpic(store, task.epic_id);
+  const epicGlobs = JSON.parse(epic.write_globs);
+  const contracts = runContracts(store, task.run_id);
+  const outside = (/** @type {string[]} */ files) =>
+    files.filter(
+      (f) =>
+        contracts.some((c) => globMatches(f, c) || globMatches(c, f)) || !globWithin(f, epicGlobs),
+    );
+  const ruling = (/** @type {Record<string, unknown>} */ extra = {}) =>
+    emit(store, at, task.run_id, 'TASK', task.id, 'RULING', {
+      by: 'lead',
+      task: task.n,
+      epic: epic.slug,
+      decision: d.decision,
+      ruling: d.ruling ?? d.reason,
+      escalation: was,
+      ...extra,
+    });
+
+  switch (d.decision) {
+    case 'revise_task': {
+      const files = d.files ?? JSON.parse(task.write_globs);
+      const bad = outside(files);
+      if (bad.length) {
+        human(
+          `${was}; the lead's revised task would write ${bad.join(', ')}, outside epic ${epic.slug}`,
+        );
+        return;
+      }
+      ruling();
+      restartTask(store, at, task, {
+        brief: d.brief,
+        write_globs: JSON.stringify([...new Set(files)]),
+        verify_cmd: d.verify === undefined ? task.verify_cmd : d.verify,
+      });
+      return;
+    }
+    case 'split_task': {
+      const bad = d.tasks.flatMap((/** @type {any} */ t) => outside(t.files));
+      if (bad.length) {
+        human(`${was}; the lead's split would write ${bad.join(', ')}, outside epic ${epic.slug}`);
+        return;
+      }
+      ruling({ into: d.tasks.map((/** @type {any} */ t) => t.title) });
+      splitTask(store, at, task, d.tasks);
+      return;
+    }
+    case 'accept': {
+      if (!task.head_sha) {
+        human(`${was}; the lead accepted the task as it is, but it has no commits to merge`);
+        return;
+      }
+      if (/^merge conflict/.test(was)) {
+        human(`${was}; the lead accepted a merge conflict, which needs the plan fixed`);
+        return;
+      }
+      // Escalating gave up the task's write lock; another task, or an epic's
+      // running final fix, may hold it now (the scheduler's lock holders).
+      const globs = /** @type {string[]} */ (JSON.parse(task.write_globs));
+      const overlaps = (/** @type {string[]} */ held) =>
+        held.some((h) => globs.some((g) => globsOverlap(g, h)));
+      const holder = store
+        .all(
+          `SELECT n, write_globs FROM tasks WHERE id != ? AND status IN (${UNMERGED_WORK.map(() => '?').join(', ')})`,
+          task.id,
+          ...UNMERGED_WORK,
+        )
+        .find((o) => overlaps(JSON.parse(o.write_globs)));
+      const finalFix = holder
+        ? null
+        : store
+            .all(
+              `SELECT e.slug, j.input_json FROM jobs j JOIN epics e ON e.id = j.epic_id
+               WHERE j.status = 'LEASED' AND j.kind = 'FINAL_FIX'`,
+            )
+            .find((f) => overlaps(JSON.parse(f.input_json).writeGlobs ?? []));
+      if (holder) {
+        human(
+          `${was}; the lead accepted the task, but task ${holder.n} now holds its files; retry this task after task ${holder.n} merges`,
+        );
+        return;
+      }
+      if (finalFix) {
+        human(
+          `${was}; the lead accepted the task, but epic ${finalFix.slug}'s final fix now holds its files; retry this task after that fix lands`,
+        );
+        return;
+      }
+      ruling();
+      setTask(store, at, task.id, { status: 'QUEUED', queued_at: at, reason: null });
+      return;
+    }
+    case 'contract_change': {
+      ruling({ request: d.request });
+      setTask(store, at, task.id, {
+        reason: `waiting for the architect: ${firstLine(d.request)}`,
+      });
+      insertJob(store, at, {
+        runId: task.run_id,
+        epicId: epic.id,
+        taskId: task.id,
+        kind: 'ARCHITECT_DECISION',
+        agent: AGENT_FOR.ARCHITECT_DECISION,
+        priority: JUDGMENT_PRIORITY,
+        input: {
+          request: d.request,
+          leadRuling: d.ruling,
+          contracts,
+          epic: { slug: epic.slug, title: epic.title },
+          task: { n: task.n, title: task.title },
+          runPlan: getRun(store, task.run_id).plan_path,
+          startSha: epic.tip_sha,
+          contractVersion: contractVersion(store, task.run_id),
+        },
+      });
+      return;
+    }
+    case 'abort_epic': {
+      ruling();
+      abortEpic(store, at, epic.id, `the lead aborted it: ${firstLine(d.reason)}`);
+      return;
+    }
+  }
+};
+
+/** ARCHITECT_DECISION: approve a contract change (the merge queue applies it) or reject it. @param {Store} store @param {number} at @param {any} job @param {any} r */
+const onArchitect = (store, at, job, r) => {
+  const task = getTask(store, job.task_id);
+  if (!task || task.status !== 'ESCALATED') return;
+  const human = (/** @type {string} */ why) =>
+    escalateTask(store, at, task.id, why, { adjudicate: false });
+  const d = r.decision;
+  const problems = d === null && r.problems?.length ? r.problems : architectDecisionProblems(d);
+  if (problems.length) {
+    human(`the architect's decision was invalid: ${problems[0]}`);
+    return;
+  }
+  const run = getRun(store, task.run_id);
+  const ruling = () =>
+    emit(store, at, task.run_id, 'TASK', task.id, 'RULING', {
+      by: 'architect',
+      task: task.n,
+      epic: job.input.epic?.slug,
+      decision: d.decision,
+      ruling: d.ruling,
+      escalation: task.reason,
+      request: job.input.request,
+    });
+  if (d.decision === 'reject') {
+    ruling();
+    human(`the architect rejected the contract change: ${firstLine(d.ruling)}`);
+    return;
+  }
+  const contracts = runContracts(store, task.run_id);
+  const stray = d.files.filter((/** @type {any} */ f) => !contracts.includes(f.path));
+  if (stray.length) {
+    human(
+      `the architect's change touches files that are not contracts: ${stray.map((/** @type {any} */ f) => f.path).join(', ')}`,
+    );
+    return;
+  }
+  if (run.pending_contract) {
+    human('another contract change is still being applied; retry this task after it lands');
+    return;
+  }
+  if (
+    job.input.contractVersion !== undefined &&
+    job.input.contractVersion !== contractVersion(store, run.id)
+  ) {
+    human(
+      'the contracts changed while the architect was deciding; retry this task to ask again against the current contracts',
+    );
+    return;
+  }
+  ruling();
+  setRun(store, at, run.id, {
+    pending_contract: JSON.stringify({
+      jobId: job.id,
+      taskId: task.id,
+      files: d.files,
+      ruling: d.ruling,
+    }),
+  });
+  setTask(store, at, task.id, { reason: 'contract change approved; waiting for the merge queue' });
+};
+
 const HANDLERS =
   /** @type {Record<string, (store: Store, at: number, job: any, r: any) => void>} */ ({
     IMPLEMENT: onWrite,
@@ -206,6 +559,9 @@ const HANDLERS =
     RE_REVIEW: onReview,
     FINAL_REVIEW: onFinalReview,
     FINAL_FIX: onFinalFix,
+    PLAN_EPIC: onPlanEpic,
+    ADJUDICATE: onAdjudicate,
+    ARCHITECT_DECISION: onArchitect,
   });
 
 /** Apply a finished job's result. Runs inside the scheduler's transaction. */
@@ -218,41 +574,16 @@ export const applyJobResult = (
   checkRunStall(store, at, job.run_id);
 };
 
-/** @param {Store} store @param {number} at @param {any} task */
-const unblockDependents = (store, at, task) => {
-  for (const { task_id: id } of store.all(
-    'SELECT task_id FROM task_deps WHERE depends_on_task_id = ?',
-    task.id,
-  )) {
-    const pending = store.get(
-      `SELECT COUNT(*) AS c FROM task_deps d JOIN tasks t ON t.id = d.depends_on_task_id
-       WHERE d.task_id = ? AND t.status != 'MERGED'`,
-      id,
-    ).c;
-    const dependent = getTask(store, id);
-    if (pending > 0 || dependent.status !== 'BLOCKED') continue;
-    setTask(store, at, id, { status: 'READY' });
-    insertJob(store, at, {
-      runId: dependent.run_id,
-      epicId: dependent.epic_id,
-      taskId: id,
-      kind: 'IMPLEMENT',
-      agent: AGENT_FOR.IMPLEMENT,
-      priority: dependent.priority,
-      input: implementInput(dependent),
-    });
-  }
-};
-
 /** @param {Store} store @param {number} at @param {string} epicId */
 const maybeFinishEpic = (store, at, epicId) => {
   const epic = getEpic(store, epicId);
   if (epic.status !== 'EXECUTING') return;
   const counts = store.get(
-    "SELECT SUM(status = 'MERGED') AS merged, COUNT(*) AS total FROM tasks WHERE epic_id = ?",
+    `SELECT SUM(status = 'MERGED') AS merged, COUNT(*) AS total FROM tasks
+     WHERE epic_id = ? AND status != 'CANCELLED'`,
     epicId,
   );
-  if (counts.merged !== counts.total) return;
+  if (!counts.total || counts.merged !== counts.total) return;
   setEpic(store, at, epicId, { status: 'FINAL_REVIEW' });
   insertJob(store, at, {
     runId: epic.run_id,
@@ -266,7 +597,10 @@ const maybeFinishEpic = (store, at, epicId) => {
       head: epic.tip_sha,
       stage: 'review',
       tasks: store
-        .all('SELECT n, title FROM tasks WHERE epic_id = ? ORDER BY n', epicId)
+        .all(
+          "SELECT n, title FROM tasks WHERE epic_id = ? AND status = 'MERGED' ORDER BY n",
+          epicId,
+        )
         .map((t) => `${t.n}. ${t.title}`),
     },
   });
@@ -281,7 +615,7 @@ export const applyMergeResult = (store, at, taskId, result) =>
       setTask(store, at, taskId, { status: 'MERGED' });
       setEpic(store, at, task.epic_id, { tip_sha: result.mergeSha });
       emit(store, at, task.run_id, 'TASK', taskId, 'MERGED', { mergeSha: result.mergeSha });
-      unblockDependents(store, at, task);
+      releaseReadyTasks(store, at, task.epic_id);
       maybeFinishEpic(store, at, task.epic_id);
     } else if (result.conflict) {
       escalateTask(
@@ -307,8 +641,25 @@ export const applyIntegrateResult = (store, at, epicId, result) =>
       escalateEpic(store, at, epicId, `integration failed: ${firstLine(result.output)}`);
       return { runDone: false };
     }
-    setEpic(store, at, epicId, { status: 'INTEGRATED', tip_sha: result.tipSha ?? epic.tip_sha });
+    setEpic(store, at, epicId, {
+      status: 'INTEGRATED',
+      tip_sha: result.tipSha ?? epic.tip_sha,
+      run_sha: result.runSha,
+      integrated_at: at,
+    });
     emit(store, at, epic.run_id, 'EPIC', epicId, 'INTEGRATED', { runSha: result.runSha });
+    for (const { epic_id: id } of store.all(
+      'SELECT epic_id FROM epic_deps WHERE depends_on_epic_id = ?',
+      epicId,
+    )) {
+      const waiting = store.get(
+        `SELECT COUNT(*) AS c FROM epic_deps d JOIN epics e ON e.id = d.depends_on_epic_id
+         WHERE d.epic_id = ? AND e.status != 'INTEGRATED'`,
+        id,
+      ).c;
+      if (!waiting && getEpic(store, id).status === 'BLOCKED')
+        startEpic(store, at, id, result.runSha);
+    }
     const open = store.get(
       "SELECT COUNT(*) AS c FROM epics WHERE run_id = ? AND status != 'INTEGRATED'",
       epic.run_id,
@@ -321,7 +672,9 @@ export const applyIntegrateResult = (store, at, epicId, result) =>
 
 /** @param {Store} store @param {number} at @param {string} runId */
 const resumeIfPaused = (store, at, runId) => {
-  if (getRun(store, runId)?.status === 'PAUSED') {
+  const run = getRun(store, runId);
+  // A run paused for its budget resumes only when a human raises the budget.
+  if (run?.status === 'PAUSED' && !(budgetUse(run)?.fraction >= 1)) {
     setRun(store, at, runId, { status: 'EXECUTING', reason: null });
     emit(store, at, runId, 'RUN', runId, 'RESUMED');
   }
@@ -335,27 +688,16 @@ export const retryEntity = (store, at, id) =>
       if (task.status !== 'ESCALATED') {
         throw new Error(`task ${task.n} is ${task.status}; only an escalated task can be retried`);
       }
-      setTask(store, at, id, {
-        status: 'READY',
-        reason: null,
-        fix_round: 0,
-        fork_sha: null,
-        head_sha: null,
-        agent_session: null,
-        agent_node: null,
-        report: null,
-        findings: null,
-        queued_at: null,
-      });
-      insertJob(store, at, {
-        runId: task.run_id,
-        epicId: task.epic_id,
-        taskId: id,
-        kind: 'IMPLEMENT',
-        agent: AGENT_FOR.IMPLEMENT,
-        priority: task.priority,
-        input: implementInput(task),
-      });
+      const pending = getRun(store, task.run_id)?.pending_contract;
+      if (pending && JSON.parse(pending).taskId === id) {
+        throw Object.assign(
+          new Error(
+            `task ${task.n} is waiting for its approved contract change; it restarts on its own once the change lands`,
+          ),
+          { status: 409 },
+        );
+      }
+      restartTask(store, at, task, { adjudications: 0 });
       emit(store, at, task.run_id, 'TASK', id, 'RETRIED');
       resumeIfPaused(store, at, task.run_id);
       return { kind: /** @type {const} */ ('task'), n: task.n };
@@ -366,6 +708,14 @@ export const retryEntity = (store, at, id) =>
         throw new Error(
           `epic ${epic.slug} is ${epic.status}; only an escalated epic can be retried`,
         );
+      }
+      const planned = store.get('SELECT COUNT(*) AS c FROM tasks WHERE epic_id = ?', id).c > 0;
+      if (!planned) {
+        setEpic(store, at, id, { status: 'PLANNING', reason: null });
+        insertJob(store, at, planEpicJob(store, getEpic(store, id)));
+        emit(store, at, epic.run_id, 'EPIC', id, 'RETRIED');
+        resumeIfPaused(store, at, epic.run_id);
+        return { kind: /** @type {const} */ ('epic'), replanned: true };
       }
       setEpic(store, at, id, {
         status: 'FINAL_REVIEW',
@@ -403,3 +753,48 @@ export const nextIntegration = (store) =>
      WHERE e.status = 'INTEGRATING' AND r.status IN ('EXECUTING', 'PAUSED')
      ORDER BY e.updated_at, e.id LIMIT 1`,
   );
+
+/** A run with an approved contract change for the merge queue to apply. @param {Store} store */
+export const nextContractChange = (store) =>
+  store.get(
+    `SELECT * FROM runs WHERE pending_contract IS NOT NULL AND status IN ('EXECUTING', 'PAUSED')
+     ORDER BY updated_at, id LIMIT 1`,
+  );
+
+/**
+ * Record what the merge queue did with an approved contract change: on
+ * success the running epics' new tips, and the task that asked for it
+ * starts again on top of the change.
+ * @param {Store} store @param {number} at @param {string} runId
+ * @param {{ ok: true, runSha: string, epicTips: Record<string, string> } | { ok: false, output: string }} result
+ */
+export const applyContractResult = (store, at, runId, result) =>
+  store.tx(() => {
+    const run = getRun(store, runId);
+    if (!run?.pending_contract) return;
+    const pending = JSON.parse(run.pending_contract);
+    setRun(store, at, runId, { pending_contract: null });
+    const task = getTask(store, pending.taskId);
+    if (result.ok) {
+      for (const [epicId, sha] of Object.entries(result.epicTips))
+        setEpic(store, at, epicId, { tip_sha: sha });
+      emit(store, at, runId, 'RUN', runId, 'CONTRACT_CHANGED', {
+        runSha: result.runSha,
+        files: pending.files.map((/** @type {any} */ f) => f.path),
+        ruling: pending.ruling,
+      });
+      if (task?.status === 'ESCALATED') restartTask(store, at, task);
+    } else {
+      emit(store, at, runId, 'RUN', runId, 'CONTRACT_CHANGE_FAILED', { output: result.output });
+      if (task?.status === 'ESCALATED') {
+        escalateTask(
+          store,
+          at,
+          task.id,
+          `the approved contract change could not be applied: ${firstLine(result.output)}`,
+          { adjudicate: false },
+        );
+      }
+    }
+    checkRunStall(store, at, runId);
+  });

@@ -8,10 +8,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const CLI = path.resolve(here, '../../../swarm/cli.js');
 export const FAKE_RUNNER = path.join(here, 'fake-runner-module.mjs');
 
-/** @param {{ plan: string, swarm?: object, env?: object }} o */
-export const cliRepo = async ({ plan, swarm = {}, env = {} }) => {
+/** @param {{ plan: string, swarm?: object, env?: object, files?: Record<string, string> }} o */
+export const cliRepo = async ({ plan, swarm = {}, env = {}, files = {} }) => {
   const repo = await makeRepo();
   writeFile(repo, 'docs/plan.md', plan);
+  for (const [rel, text] of Object.entries(files)) writeFile(repo, rel, text);
   writeFile(
     repo,
     '.opencode/superagent.json',

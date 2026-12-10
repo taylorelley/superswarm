@@ -163,8 +163,8 @@ half of the possible bugs.
 
 | Scope | Can decide | Never sees | Runs as |
 |---|---|---|---|
-| **Architect** | The epic breakdown, the contents of contract files, contract-change requests, aborting an epic | Raw diffs, stack traces | The human-facing orchestrator during planning. Later, `ARCHITECT_DECISION` jobs (slot `orchestrator`/`oracle`). |
-| **Lead** (per epic) | The task plan for its epic; responses to escalation (revise, split, accept with a ruling, request a contract change, abort the epic) | Other epics' internals; full transcripts | `PLAN_EPIC` and `ADJUDICATE` jobs (new slot `lead`) |
+| **Architect** | The epic breakdown, the contents of contract files, contract-change requests, aborting an epic | Raw diffs, stack traces | The human-facing orchestrator during planning. During a run, `ARCHITECT_DECISION` jobs (the roster's `oracle` agent). |
+| **Lead** (per epic) | The task plan for its epic; responses to escalation (revise, split, accept with a ruling, request a contract change, abort the epic) | Other epics' internals; full transcripts | `PLAN_EPIC` and `ADJUDICATE` jobs. Phase 2 runs them as the roster's `oracle` agent; a separate `lead` slot comes with per-slot model lists (§11). |
 | **Worker** | How to implement one task inside its write globs | Anything outside its brief | `IMPLEMENT` / `FIX` jobs (slots `implementer`, `implementerDeep`) |
 | *Reviewers* | Whether a diff meets its brief | Other tasks | `REVIEW`, `RE_REVIEW`, `FINAL_REVIEW` jobs (`reviewer`, `deepReviewer`) |
 | **Scheduler** (not an LLM) | Everything mechanical: unblocking, leasing, locks, merging, verifying, cleanup, building status summaries | — | Broker code |
@@ -176,10 +176,12 @@ decisions. Compaction can't lose anything, because no lead ever held
 anything.
 
 **Packets are built deterministically.** For example, an `ADJUDICATE` packet
-holds: the task brief; the latest review findings; the last 100 lines of
-the failing verify output; `git diff --stat`; fix-round history (one line
-per round, from the event log); and the epic's contract file list. Its
-output is one of these:
+holds: the task brief, files and check; why it stopped; the latest findings
+(review findings or the failing check's output) and the implementer's
+report; the fix rounds used and the head commit, if any; the epic's goal and
+paths; the contract list; the epic's other tasks with their states; and
+earlier rulings on the task. The lead reads code in a worktree at the epic's
+tip. Its output is one of these:
 
 ```jsonc
 { "decision": "revise_task",  "brief": "...", "ruling": "..." }
@@ -190,6 +192,14 @@ output is one of these:
 ```
 
 Every decision is written to the event log as a superagent **ruling**.
+The node checks the decision's shape (one retry in the same session), and
+the broker checks it again before acting: paths must stay inside the epic
+and off the contracts, `accept` needs commits and is refused for a merge
+conflict. Anything that fails goes to a human. A task gets at most
+`swarm.maxAdjudications` (2) rulings; infrastructure failures and
+epic-level failures (final fix, integration, a rejected epic plan) go
+straight to a human. `split_task` runs its parts in order, and the original
+task's dependents wait for the last part.
 
 ### Session affinity for fix rounds
 
@@ -412,7 +422,8 @@ writer, the interface is small: `transaction(fn)` plus typed queries.
 | Ref | Written by | Notes |
 |---|---|---|
 | `swarm/<run>` | scheduler (`INTEGRATE`) | The run branch. Starts at `base_sha` plus the contract commit. |
-| `swarm-epic/<run>/<slug>` | scheduler (merge queue) | Forks from `swarm/<run>` once the epic's dependencies are integrated. Not under `swarm/<run>/`: git can't hold a branch and a branch below it. |
+| `swarm-epic/<run>/<slug>` | scheduler (merge queue) | Forks from `swarm/<run>` once the epic's dependencies are integrated; the ref itself is created at the epic's first merge (for a flat plan, the single epic `main`'s branch exists from the start). Not under `swarm/<run>/`: git can't hold a branch and a branch below it. |
+| `swarm-stack/<run>/<NN>-<slug>` | `superswarm stack` | One per integrated epic, at the run-branch commit that merged it, in integration order: the stacked-PR layers. Copied into the user's repository. |
 | `refs/swarm/<run>/j/<job>/<epoch>` | the node holding that lease | A job's result. Write-once, one per epoch. |
 
 ### 8.3 Contract commit
@@ -422,9 +433,13 @@ shared types, interfaces, stub implementations that throw, and optionally
 contract tests. They're committed to `swarm/<run>` before any epic forks.
 Their paths go into `contracts`, and both the plan validator and the scope
 guard reject any task whose write globs touch them. A `contract_change`
-decision becomes an `ARCHITECT_DECISION` job. If it is approved, the change
-is committed to `swarm/<run>` and merged into every epic branch that is
-running. Contracts change rarely and visibly.
+decision becomes an `ARCHITECT_DECISION` job. If it is approved, the merge
+queue commits the new file contents on `swarm/<run>` and, as the same
+contents, on every epic still planning or executing (tasks never write
+contracts, so this is exact and needs no merge). Every changed tree is
+checked before any ref moves; a failing check rejects the change. The run tree is checked with `swarm.verify` and the `Verify` command of every integrated epic. Epics
+already in final review meet the change when they integrate; if the merge conflicts only in contract files, the run branch's version wins. The task that
+asked starts again on top of it. Contracts change rarely and visibly.
 
 ### 8.4 Merge queue (per epic, serialized)
 
@@ -489,7 +504,8 @@ push ref ──► REVIEW (any node, reviewer slot) ──clean──► merge q
   deterministically by running the new tests against `fork_sha` and
   expecting them to fail.
 - Flaky verify: one automatic re-run before a failure counts. Two flakes on
-  the same command in one run raise a `RULING` event for the lead.
+  the same command in one run raise a `RULING` event for the lead (not built
+  yet: phase 4).
 
 ---
 
@@ -534,13 +550,18 @@ operators are out of scope (§2).
   `opencode models` at join time and on each heartbeat). A job runs on the
   first model in the list that the leasing node has. The model used is
   recorded on the job, so a review can say what produced the code.
+  Phase 2 status: not built. Every job uses its roster agent's model
+  (`agents.models`), the lead and architect use `oracle`'s; slot lists come
+  with remote nodes (phase 3), where they matter.
 - **Capacity:** per node, `maxAgentJobs` and `maxVerify`. Per provider,
-  `swarm.providers.<id>.maxConcurrent` across the swarm. That second cap is
-  the one that keeps you clear of rate-limit storms.
-- **Budget:** per run, in USD and tokens. Nodes report usage per job, taken
-  from OpenCode session totals. At 80% of budget the run emits a warning
-  event. At 100% it sets `PAUSED` and leases nothing new. Running jobs
-  finish.
+  `swarm.providers.<id>.maxConcurrent` across the swarm (phase 4). That
+  second cap is the one that keeps you clear of rate-limit storms.
+- **Budget:** per run, in USD and tokens (`start --budget-usd/--budget-tokens`,
+  default `swarm.budget`). Nodes report usage per job, taken from OpenCode
+  session totals. At 80% of budget the run emits a warning event, once. At
+  100% it sets `PAUSED` and leases nothing new. Running jobs finish and the
+  merge queue keeps going. `resume --budget-usd +N` raises it; a resume that
+  leaves the run over budget is refused.
 
 ---
 
@@ -572,7 +593,8 @@ superswarm/                  (fork of superagent; upstream remote kept)
   its `scripts/swarm` wrapper) and a `/swarm …` slash command. The plugin
   registers agents, skills and commands but no tools, so the agent drives
   the swarm through the skill's script; plugin tools can follow if
-  OpenCode's tool API suits. Panel rows come in phase 2. All of these are
+  OpenCode's tool API suits. Phase 2 adds the panel's Swarm section, `stack`
+  and `rulings`. All of these are
   thin calls to the broker's HTTP API. Keeping
   the tool logic in the broker, behind a versioned API, leaves room to add
   an MCP endpoint (`/mcp`) later as a Claude Code coordinator without
@@ -586,8 +608,9 @@ superswarm/                  (fork of superagent; upstream remote kept)
   refuses leases to a node on a different protocol major version, and warns
   when the plugin versions differ.
 - **Panel:** superagent's sidebar panel gets a `Swarm` section (run status,
-  epics with progress bars, running jobs per node, spend against budget),
-  read from the broker's snapshot.
+  epics with progress, running jobs, rulings, spend against budget), read
+  from `.swarm/panel.json`, which the broker rewrites when the latest run
+  changes. The TUI polls the file, as it does the board snapshot.
 
 ---
 
@@ -649,6 +672,7 @@ lease at the same time.
 **Phase 2 — Hierarchy.** Epic layer in `writing-plans`, contract commit,
 `PLAN_EPIC`, `ADJUDICATE` and `ARCHITECT_DECISION` jobs with schemas, epic
 dependencies, run-level integration, stacked-PR finish, budgets, panel.
+Plan: `docs/superagent/plans/2026-12-09-swarm-phase-2.md`.
 *Exit:* a 3-epic plan with one cross-epic contract finishes as 3 stacked
 PRs. A forced escalation produces a recorded ruling. A budget cap pauses the
 run.
@@ -681,5 +705,5 @@ single broker is the bottleneck.
 | 2 | Claude Code | **Not supported for now.** Superswarm is OpenCode-only. The inherited `claude-code/` tree stays and its tests stay green, so upstream merges stay clean, but it isn't advertised and gets no swarm features. The MCP coordinator and `claude -p` runner are deferred (§15, "Later"). |
 | 3 | Language and build | JavaScript with JSDoc and `// @ts-check`, no build step. |
 | 4 | Name | `superswarm` for the package, OpenCode plugin ids, repository, update target, CLI and panel brand. Internal superagent names (agent, skill namespace, config file, state directories) stay as they are, to keep upstream merges cheap. Superswarm therefore replaces superagent and can't be installed beside it. |
-| 5 | Human gates | The human approves the spec and the epic-level plan once. Each epic's task plan is reviewed by `plan-reviewer` and approved automatically. |
+| 5 | Human gates | The human approves the spec and the epic-level plan once. Each epic's task plan written by its lead is reviewed by `plan-reviewer` and approved automatically; a task plan the human names with `**Plan:**` is checked mechanically at start, not reviewed by `plan-reviewer`. |
 | 6 | Threat model | Nodes are machines the user controls (§10). |

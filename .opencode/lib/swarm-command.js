@@ -6,7 +6,7 @@
  *
  *   /swarm                 status of the latest run
  *   /swarm start <plan>    start a run
- *   /swarm pause|resume|cancel|sync|retry|stop|doctor ...
+ *   /swarm pause|resume|cancel|sync|retry|rulings|stack|stop|doctor ...
  */
 import { execFile } from 'child_process';
 import path from 'path';
@@ -21,6 +21,8 @@ const ALLOWED = new Set([
   'cancel',
   'sync',
   'retry',
+  'rulings',
+  'stack',
   'stop',
   'doctor',
 ]);

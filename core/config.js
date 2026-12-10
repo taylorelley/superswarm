@@ -169,7 +169,18 @@ export const DEFAULTS = {
       REVIEW: 15,
       RE_REVIEW: 15,
       FINAL_REVIEW: 30,
+      PLAN_EPIC: 30,
+      ADJUDICATE: 20,
+      ARCHITECT_DECISION: 20,
     },
+    /** Default spend cap per run; `superswarm start --budget-usd/--budget-tokens` overrides. null: no cap. */
+    budget: { usd: null, tokens: null },
+    /** Send a task's escalation to the lead (ADJUDICATE) before a human. */
+    adjudicate: true,
+    /** Lead rulings per task before it waits for a human. */
+    maxAdjudications: 2,
+    /** Lead/plan-reviewer rounds when planning an epic, before the epic waits for a human. */
+    planRounds: 3,
     /** `opencode`, or a path to a module exporting `createRunner(settings)` (used by tests). */
     runner: 'opencode',
     /** The OpenCode server worker sessions run on. See docs/swarm.md. */
@@ -267,6 +278,7 @@ const validate = (config) => {
   if (!isObject(config.tui.agents)) config.tui.agents = { ...DEFAULTS.tui.agents };
   if (!isObject(config.swarm.deadlines)) config.swarm.deadlines = { ...DEFAULTS.swarm.deadlines };
   if (!isObject(config.swarm.opencode)) config.swarm.opencode = { ...DEFAULTS.swarm.opencode };
+  if (!isObject(config.swarm.budget)) config.swarm.budget = { ...DEFAULTS.swarm.budget };
   if (
     typeof config.updateCheck.intervalHours !== 'number' ||
     !(config.updateCheck.intervalHours >= 0)

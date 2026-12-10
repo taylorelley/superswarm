@@ -15,6 +15,21 @@ test('swarm defaults resolve', () => {
   assert.deepEqual(s.swarm.opencode, { url: null, headers: {} });
 });
 
+test('phase 2 swarm defaults: budget, adjudication, planning rounds, judgment deadlines', () => {
+  const s = resolveSettings({});
+  assert.deepEqual(s.swarm.budget, { usd: null, tokens: null });
+  assert.equal(s.swarm.adjudicate, true);
+  assert.equal(s.swarm.maxAdjudications, 2);
+  assert.equal(s.swarm.planRounds, 3);
+  assert.equal(s.swarm.deadlines.PLAN_EPIC, 30);
+  assert.equal(s.swarm.deadlines.ADJUDICATE, 20);
+  assert.equal(s.swarm.deadlines.ARCHITECT_DECISION, 20);
+  const partial = resolveSettings({ projectFile: { swarm: { budget: { usd: 5 } } } });
+  assert.deepEqual(partial.swarm.budget, { usd: 5, tokens: null });
+  const broken = resolveSettings({ projectFile: { swarm: { budget: 'lots' } } });
+  assert.deepEqual(broken.swarm.budget, { usd: null, tokens: null });
+});
+
 test('a project file overrides swarm settings and keeps the rest', () => {
   const s = resolveSettings({ projectFile: { swarm: { verify: 'npm test', maxAgentJobs: 2 } } });
   assert.equal(s.swarm.verify, 'npm test');

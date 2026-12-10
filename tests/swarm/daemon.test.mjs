@@ -125,6 +125,19 @@ test('a thrown error is reported as a node failure and the job is requeued', asy
   await daemon.stop();
 });
 
+test('the usage on a thrown error is reported with the failure and counted', async () => {
+  const { client, store } = setup(1);
+  const daemon = daemonFor(client, async () => {
+    throw Object.assign(new Error('no verdict'), {
+      usage: { model: 'm', inputTokens: 7, outputTokens: 3, costUsd: 0.5 },
+    });
+  });
+  await daemon.start();
+  await until(() => store.get('SELECT spent_micros FROM runs').spent_micros >= 500000);
+  assert.equal(store.get('SELECT spent_tokens FROM runs').spent_tokens >= 10, true);
+  await daemon.stop();
+});
+
 test('stop aborts running jobs without reporting them', async () => {
   const { client, results, jobStatus } = setup(1);
   const daemon = daemonFor(

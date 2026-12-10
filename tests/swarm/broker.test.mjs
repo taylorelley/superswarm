@@ -115,3 +115,129 @@ test('the HTTP API needs the token and serves status', async (t) => {
   server.closeAllConnections();
   server.close();
 });
+
+const withHttp = async (t) => {
+  const { broker } = await setup(t);
+  const { server, port } = await startHttp({
+    broker,
+    token: 'sekret',
+    onShutdown: () => {},
+    version: 'test',
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const post = async (p, body) => {
+    const r = await fetch(`http://127.0.0.1:${port}${p}`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer sekret', 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  return { broker, post };
+};
+
+test('plan paths outside the repository are refused', async (t) => {
+  const { post } = await withHttp(t);
+  for (const planPath of ['/etc/hostname', '../outside.md']) {
+    const r = await post('/api/runs', { planPath });
+    assert.equal(r.status, 400, planPath);
+    assert.match(r.body.error, /inside the repository/);
+  }
+});
+
+test('an epic plan path outside the repository is refused', async (t) => {
+  const { repo, broker } = await setup(t);
+  writeFile(
+    repo,
+    'docs/run.md',
+    `# Run
+
+## Epics
+
+### Epic a: A
+
+**Depends on:** —
+**Writes:** \`src/a/**\`
+**Plan:** \`../../etc/hostname\`
+
+Goal.
+`,
+  );
+  await assert.rejects(
+    broker.startRun({ planPath: 'docs/run.md' }),
+    (e) => e.status === 400 && /inside the repository/.test(e.message),
+  );
+});
+
+test('a plan path that is a symlink leading out of the repository is refused', async (t) => {
+  const { repo, broker } = await setup(t);
+  const outside = path.join(tmpDir('swarm-outside'), 'plan.md');
+  fs.writeFileSync(outside, PLAN);
+  fs.mkdirSync(path.join(repo, 'docs/linked'), { recursive: true });
+  fs.symlinkSync(outside, path.join(repo, 'docs/linked/plan.md'));
+  await assert.rejects(
+    broker.startRun({ planPath: 'docs/linked/plan.md' }),
+    (e) => e.status === 400 && /inside the repository/.test(e.message),
+  );
+});
+
+test('a run can be looked up by id, however many runs are newer', async (t) => {
+  const { broker } = await setup(t);
+  await assert.rejects(
+    async () => broker.run('nope'),
+    (e) => e.status === 404,
+  );
+  const { runId } = await broker.startRun({ planPath: 'docs/plan.md' });
+  assert.equal(broker.run(runId).id, runId);
+  assert.equal(broker.run('latest').id, runId);
+});
+
+test('budget amounts must be finite numbers of at least zero', async (t) => {
+  const { post } = await withHttp(t);
+  for (const budget of [{ usd: -1 }, { usd: 'lots' }, { tokens: 'Infinity' }, { tokens: -5 }]) {
+    const r = await post('/api/runs', { planPath: 'docs/plan.md', budget });
+    assert.equal(r.status, 400, JSON.stringify(budget));
+    assert.match(r.body.error, /budget/);
+  }
+  const started = await post('/api/runs', {
+    planPath: 'docs/plan.md',
+    budget: { usd: null, tokens: 1000000 },
+  });
+  assert.equal(started.status, 200);
+  for (const raise of [
+    { addUsd: -1 },
+    { addUsd: 'Infinity' },
+    { addTokens: -1 },
+    { addUsd: 'x' },
+  ]) {
+    const r = await post(`/api/runs/${started.body.runId}/resume`, raise);
+    assert.equal(r.status, 400, JSON.stringify(raise));
+    assert.match(r.body.error, /budget/);
+  }
+});
+
+test('a configured swarm.budget that is not a number of at least 0 refuses to start', async (t) => {
+  for (const budget of [{ usd: '20' }, { usd: -1 }, { tokens: 'lots' }, { tokens: NaN }]) {
+    const repo = await makeRepo();
+    writeFile(repo, 'docs/plan.md', PLAN);
+    await commitAll(repo, 'plan');
+    const settings = resolveSettings({
+      projectFile: { swarm: { budget, home: tmpDir('swarm-home') } },
+    });
+    const broker = await createBroker({
+      repoRoot: repo,
+      settings,
+      runnerFactory: createRunner,
+      tickMs: 50,
+    });
+    t.after(() => broker.stop());
+    await assert.rejects(
+      broker.startRun({ planPath: 'docs/plan.md' }),
+      (e) => e.status === 400 && /swarm\.budget/.test(e.message),
+      JSON.stringify(budget),
+    );
+  }
+});

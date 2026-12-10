@@ -243,6 +243,7 @@ export const renderPanel = (model, h) => {
     children = [],
     main = null,
     plan = null,
+    swarm = null,
     now = Date.now(),
     theme = {},
     snapshotState = 'ok',
@@ -342,6 +343,17 @@ export const renderPanel = (model, h) => {
     );
     out.push(muted(fit(plan.name ?? '', width)));
     if (plan.current) out.push(line(`▸ ${fit(plan.current, objectiveMax)}`, theme.text));
+  }
+
+  // Swarm: the latest superswarm run in this project, from the broker's
+  // `.swarm/panel.json` (rows prepared by swarm/panel.js). Absent outside a swarm.
+  if (swarm?.header) {
+    const { header: sh, rows: swarmRows } = swarm;
+    section(sh.title, sh.right, {}, sh.total ? { done: sh.done, total: sh.total } : null);
+    for (const row of swarmRows) {
+      const tone = theme[row.tone ?? 'textMuted'] ?? theme.textMuted;
+      out.push(row.right ? pair(row.left, row.right, tone) : line(fit(row.left, width), tone));
+    }
   }
 
   // Main: the agent the human is talking to. The skill line in the main pane

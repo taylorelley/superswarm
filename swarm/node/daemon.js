@@ -8,7 +8,7 @@
 /**
  * @typedef {{ id: string, epoch: number, kind: string, deadlineAt: number }} Lease
  * @param {{
- *   client: { register: (info: any) => Promise<string>, lease: (nodeId: string, capacity: number) => Promise<any[]>, heartbeat: (nodeId: string, leases: { id: string, epoch: number }[]) => Promise<{ renewed: string[], lost: string[] }>, complete: (nodeId: string, jobId: string, epoch: number, result: any) => Promise<void>, fail: (nodeId: string, jobId: string, epoch: number, error: string) => Promise<void> },
+ *   client: { register: (info: any) => Promise<string>, lease: (nodeId: string, capacity: number) => Promise<any[]>, heartbeat: (nodeId: string, leases: { id: string, epoch: number }[]) => Promise<{ renewed: string[], lost: string[] }>, complete: (nodeId: string, jobId: string, epoch: number, result: any) => Promise<void>, fail: (nodeId: string, jobId: string, epoch: number, error: string, usage?: any) => Promise<void> },
  *   info: any,
  *   maxAgentJobs: number,
  *   heartbeatMs: number,
@@ -61,7 +61,7 @@ export const createNodeDaemon = ({
         const message = error instanceof Error ? error.message : String(error);
         log(`job ${job.id} (${job.kind}) failed on this node: ${message}`);
         await client
-          .fail(id, job.id, job.epoch, message)
+          .fail(id, job.id, job.epoch, message, error?.usage)
           .catch((e) => log(`could not report: ${e.message}`));
       } finally {
         clearTimeout(timer);

@@ -1,5 +1,6 @@
 // @ts-check
 /** Plain-text rendering of the broker's status, for the CLI and `/swarm`. */
+import { formatUsd } from './records.js';
 
 const ICON = /** @type {Record<string, string>} */ ({
   BLOCKED: '·',
@@ -21,6 +22,34 @@ const ago = (ms) => {
   return `${Math.round(s / 3600)}h`;
 };
 
+/** A run of one epic named `main` is a flat plan: no epic lines. @param {any} run */
+const isFlat = (run) => run.epics.length === 1 && run.epics[0].slug === 'main';
+
+/** Spend, against the budget when there is one. @param {any} run */
+const spend = (run) => {
+  const parts = [];
+  const usd = run.budget?.usd;
+  const spent = run.spent_micros / 1e6;
+  if (typeof usd === 'number') parts.push(`${formatUsd(spent)} of ${formatUsd(usd)}`);
+  else if (run.spent_micros) parts.push(formatUsd(spent));
+  const tokens = run.budget?.tokens;
+  if (typeof tokens === 'number') parts.push(`${run.spent_tokens} of ${tokens} tokens`);
+  return parts.length ? ` · ${parts.join(' · ')}` : '';
+};
+
+/** @param {any} t */
+const taskLine = (t) => {
+  const round = t.fix_round ? ` (fix ${t.fix_round})` : '';
+  const ruling = /\(the lead is ruling\)$/.test(t.reason ?? '');
+  const why =
+    t.status === 'ESCALATED' && t.reason
+      ? ` — ${t.reason}${ruling ? '' : ` [retry: superswarm retry ${t.id}]`}`
+      : t.status === 'CANCELLED' && t.reason
+        ? ` — ${t.reason}`
+        : '';
+  return `${ICON[t.status] ?? '?'} ${String(t.n).padStart(2)} ${t.title} — ${t.status}${round}${why}`;
+};
+
 /**
  * @param {{ runs: any[], nodes: any[], activeJobs: number }} status
  * @param {{ now?: number, all?: boolean }} [o]
@@ -30,36 +59,86 @@ export const renderStatus = (status, { now = Date.now(), all = false } = {}) => 
   const runs = all ? status.runs : status.runs.slice(0, 1);
   const lines = [];
   for (const run of runs) {
-    const merged = run.tasks.filter((/** @type {any} */ t) => t.status === 'MERGED').length;
-    const cost = run.spent_micros ? ` · $${(run.spent_micros / 1e6).toFixed(2)}` : '';
+    const live = run.tasks.filter((/** @type {any} */ t) => t.status !== 'CANCELLED');
+    const merged = live.filter((/** @type {any} */ t) => t.status === 'MERGED').length;
     lines.push(
-      `${run.id} — ${run.status} — ${merged}/${run.tasks.length} merged${cost} — ${run.plan_path}`,
+      `${run.id} — ${run.status} — ${merged}/${live.length} merged${spend(run)} — ${run.plan_path}`,
     );
     if (run.reason) lines.push(`  ${run.reason}`);
-    for (const epic of run.epics) {
+    if (isFlat(run)) {
+      const epic = run.epics[0];
       if (!['EXECUTING', 'INTEGRATED'].includes(epic.status)) {
         lines.push(`  epic ${epic.slug}: ${epic.status}${epic.reason ? ` — ${epic.reason}` : ''}`);
       }
-    }
-    for (const t of run.tasks) {
-      const round = t.fix_round ? ` (fix ${t.fix_round})` : '';
-      const why =
-        t.status === 'ESCALATED' && t.reason
-          ? ` — ${t.reason} [retry: superswarm retry ${t.id}]`
-          : '';
-      lines.push(
-        `  ${ICON[t.status] ?? '?'} ${String(t.n).padStart(2)} ${t.title} — ${t.status}${round}${why}`,
-      );
+      for (const t of run.tasks) lines.push(`  ${taskLine(t)}`);
+    } else {
+      for (const epic of run.epics) {
+        const progress = epic.total ? ` ${epic.merged}/${epic.total}` : '';
+        const retry = epic.status === 'ESCALATED' ? ` [retry: superswarm retry ${epic.id}]` : '';
+        lines.push(
+          `  epic ${epic.slug}: ${epic.status}${progress}${epic.reason ? ` — ${epic.reason}` : ''}${retry}`,
+        );
+        for (const t of run.tasks.filter((/** @type {any} */ x) => x.epic === epic.slug)) {
+          lines.push(`    ${taskLine(t)}`);
+        }
+      }
     }
     if (run.leased.length) {
       lines.push('  running:');
       for (const j of run.leased) {
+        const where = [j.n ? `task ${j.n}` : '', j.epic && !isFlat(run) ? `of ${j.epic}` : '']
+          .filter(Boolean)
+          .join(' ');
         lines.push(
-          `    ${j.kind}${j.n ? ` task ${j.n}` : ''} on ${j.lease_node} (${ago(now - j.updated_at)})`,
+          `    ${j.kind}${where ? ` ${where}` : ''} on ${j.lease_node} (${ago(now - j.updated_at)})`,
         );
       }
     }
-    if (run.status === 'DONE') lines.push(`  result: branch ${run.run_branch}`);
+    if (run.rulings?.length) {
+      lines.push(`  ${run.rulings.length} ruling(s): superswarm rulings ${run.id}`);
+    }
+    if (run.status === 'DONE') {
+      lines.push(`  result: branch ${run.run_branch}`);
+      if (!isFlat(run)) lines.push(`  stacked PRs: superswarm stack ${run.id}`);
+    }
   }
+  return lines.join('\n');
+};
+
+/** Every ruling of a run, oldest first. @param {any} run */
+export const renderRulings = (run) => {
+  if (!run.rulings?.length) return `Run ${run.id} has no rulings.`;
+  const lines = [`Rulings in run ${run.id}:`];
+  for (const r of run.rulings) {
+    const p = r.payload;
+    const where = [p.task ? `task ${p.task}` : '', p.epic ? `epic ${p.epic}` : '']
+      .filter(Boolean)
+      .join(', ');
+    lines.push(
+      `- ${new Date(r.at).toISOString()} ${p.by ?? 'swarm'} ${p.decision ?? ''} (${where || r.entity_id})`,
+    );
+    if (p.ruling) lines.push(`    ruling: ${p.ruling}`);
+    if (p.escalation) lines.push(`    after: ${p.escalation}`);
+    if (p.request) lines.push(`    request: ${p.request}`);
+    if (p.into) lines.push(`    into: ${p.into.join('; ')}`);
+    if (p.findings) lines.push(`    findings: ${p.findings}`);
+  }
+  return lines.join('\n');
+};
+
+/** The stack the broker published, with the PR order. @param {any} stack */
+export const renderStack = (stack) => {
+  const lines = [
+    `Stack for run ${stack.runId} (${stack.status}), one branch per epic, bottom first:`,
+  ];
+  stack.layers.forEach((/** @type {any} */ l, /** @type {number} */ i) => {
+    const below = i === 0 ? stack.base : stack.layers[i - 1].branch;
+    lines.push(`  ${i + 1}. ${l.branch} — ${l.title} (base: ${below})`);
+  });
+  lines.push(
+    '',
+    'Open one PR per branch against the branch below it, bottom first',
+    '(superagent:using-stacked-prs does this with gh-stack or plain git).',
+  );
   return lines.join('\n');
 };

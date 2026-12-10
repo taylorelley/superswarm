@@ -43,6 +43,12 @@ import { ROSTER } from '../lib/roster.js';
 import { renderPanel, panelTheme, MAX_AGENT_ROWS, MAX_DISPATCH_ROWS } from '../lib/tui-panel.js';
 import { snapshotPath, readSnapshot, sessionRecords, readVersion } from '../lib/tui-snapshot.js';
 import {
+  panelExpired,
+  panelSnapshotPath,
+  readPanelSnapshot,
+  swarmPanelRows,
+} from '../../swarm/panel.js';
+import {
   sessionData,
   mainActivity,
   childActivities,
@@ -281,6 +287,11 @@ const setup = async (context, deps = {}) => {
   let stamp = mtimeOf(file);
   let snapshot = stamp > 0 ? readSnapshot(file) : null;
 
+  // The swarm's own snapshot, written by this project's broker.
+  const swarmFile = panelSnapshotPath(directory);
+  let swarmStamp = mtimeOf(swarmFile);
+  let swarm = swarmStamp > 0 ? readPanelSnapshot(directory) : null;
+
   const [tick, setTick] = createSignal(0);
   const bump = () => setTick((n) => n + 1);
   const interactions = createPanelInteractions(settings.tui?.agents?.expanded, bump);
@@ -334,6 +345,7 @@ const setup = async (context, deps = {}) => {
         children,
         main,
         plan,
+        swarm: swarmPanelRows(swarm),
         now: Date.now(),
         snapshotState: dispatchState({ hasFile: stamp > 0, snapshot, panelVersion: version }),
         pluginVersion: snapshot?.pluginVersion ?? null,
@@ -356,6 +368,16 @@ const setup = async (context, deps = {}) => {
   const poll = () => {
     const mtime = mtimeOf(file);
     const nextConfig = settingsStamp();
+    const nextSwarm = mtimeOf(swarmFile);
+    if (nextSwarm !== swarmStamp) {
+      swarmStamp = nextSwarm;
+      swarm = nextSwarm > 0 ? readPanelSnapshot(directory) : null;
+      bump();
+    } else if (panelExpired(swarm)) {
+      // A finished run leaves the panel after its time, with no file change.
+      swarm = null;
+      bump();
+    }
     if (mtime === stamp && nextConfig === configStamp) {
       if (active) bump();
       return;

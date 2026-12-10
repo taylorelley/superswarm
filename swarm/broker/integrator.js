@@ -3,22 +3,35 @@
  * The merge queue. One approved task at a time: merge its commits into the
  * epic branch with `--no-ff`, verify the merged tree, and move the branch
  * with a compare-and-swap. Then, once an epic passes its final review, the
- * same for the epic into the run branch. Git work happens in worktrees of
- * the exchange repo under `.swarm/integration/`.
+ * same for the epic into the run branch. An approved contract change goes
+ * first of all: committed on the run branch and on every epic still
+ * planning or executing, checked, then moved together. Git work happens in
+ * worktrees of the exchange repo under `.swarm/integration/`.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { git, gitOut, isAncestor } from '../git.js';
-import { casRef } from '../exchange.js';
+import { casRef, casRefs, commitFiles, ensureRef } from '../exchange.js';
 import { scopeGuard, runCheckTwice } from '../gate.js';
 import { runSetup } from '../setup.js';
-import { getEpic } from '../records.js';
+import { finalFixGlobs, getEpic, getRun, runContracts } from '../records.js';
+
+// Paths are file names, never pathspec magic (a contract may be named `:x.txt`).
+const LITERAL = '--literal-pathspecs';
 import {
   applyMergeResult,
   applyIntegrateResult,
+  applyContractResult,
   nextMergeCandidate,
   nextIntegration,
+  nextContractChange,
 } from '../transitions.js';
+
+const firstLine = (/** @type {unknown} */ text) =>
+  String(text ?? '')
+    .trim()
+    .split('\n')[0]
+    .slice(0, 120);
 
 /**
  * @param {{
@@ -32,6 +45,7 @@ import {
  *   log?: (msg: string) => void,
  *   onRunBranch?: (runId: string) => Promise<void> | void,
  *   onRunDone?: (runId: string) => Promise<void> | void,
+ *   onPublish?: (runId: string) => void,
  * }} o
  */
 export const createIntegrator = ({
@@ -45,6 +59,7 @@ export const createIntegrator = ({
   log = () => {},
   onRunBranch = () => {},
   onRunDone = () => {},
+  onPublish = () => {},
 }) => {
   /** A clean worktree of the exchange repo at `sha`. @param {string} name @param {string} sha */
   const worktreeAt = async (name, sha) => {
@@ -95,13 +110,16 @@ export const createIntegrator = ({
 
   /** @param {string} dir */
   const conflictedFiles = async (dir) =>
-    (await gitOut(dir, ['diff', '--name-only', '--diff-filter=U'])).split('\n').filter(Boolean);
+    // -z: paths come out literally, not C-quoted (as non-ASCII names would be).
+    (await git(dir, ['diff', '-z', '--name-only', '--diff-filter=U'])).stdout
+      .split('\0')
+      .filter(Boolean);
 
   /** @param {any} task */
   const mergeTask = async (task) => {
     const epic = getEpic(store, task.epic_id);
     const ref = `refs/heads/${epic.branch}`;
-    const tip = await gitOut(exchange, ['rev-parse', ref]);
+    const tip = await ensureRef(exchange, ref, epic.tip_sha);
     if (await isAncestor(exchange, task.head_sha, tip)) {
       // Merged before a crash, but not recorded.
       applyMergeResult(store, now(), task.id, { ok: true, mergeSha: tip });
@@ -112,7 +130,7 @@ export const createIntegrator = ({
       base: task.fork_sha,
       head: task.head_sha,
       writeGlobs: JSON.parse(task.write_globs),
-      protectedGlobs: settings.protected,
+      protectedGlobs: [...settings.protected, ...runContracts(store, task.run_id)],
       maxChangedFiles: settings.maxChangedFiles,
     });
     if (!scope.ok) {
@@ -140,7 +158,7 @@ export const createIntegrator = ({
       else applyMergeResult(store, now(), task.id, { error: merge.stderr });
       return;
     }
-    const verdict = await check(dir, [task.verify_cmd, settings.verify]);
+    const verdict = await check(dir, [task.verify_cmd, epic.verify_cmd, settings.verify]);
     if (!verdict.ok) {
       applyMergeResult(
         store,
@@ -166,7 +184,8 @@ export const createIntegrator = ({
     const run = store.get('SELECT * FROM runs WHERE id = ?', epic.run_id);
     const epicRef = `refs/heads/${epic.branch}`;
     const runRef = `refs/heads/${run.run_branch}`;
-    let tip = await gitOut(exchange, ['rev-parse', epicRef]);
+    let tip = await ensureRef(exchange, epicRef, epic.tip_sha);
+    const checks = [settings.verify, epic.verify_cmd];
 
     if (epic.final_head && epic.final_head !== tip) {
       if (!(await isAncestor(exchange, tip, epic.final_head))) {
@@ -176,8 +195,23 @@ export const createIntegrator = ({
         });
         return;
       }
+      const scope = await scopeGuard({
+        cwd: exchange,
+        base: tip,
+        head: epic.final_head,
+        writeGlobs: finalFixGlobs(store, epic.id),
+        protectedGlobs: [...settings.protected, ...runContracts(store, run.id)],
+        maxChangedFiles: settings.maxChangedFiles,
+      });
+      if (!scope.ok) {
+        applyIntegrateResult(store, now(), epic.id, {
+          ok: false,
+          output: `scope: ${scope.violations.join('; ')}`,
+        });
+        return;
+      }
       const dir = await worktreeAt(epic.id, epic.final_head);
-      const verdict = await check(dir, [settings.verify]);
+      const verdict = await check(dir, checks);
       if (!verdict.ok) {
         applyIntegrateResult(store, now(), epic.id, { ok: false, output: verdict.output });
         return;
@@ -206,18 +240,54 @@ export const createIntegrator = ({
         ],
         { allowFail: true },
       );
+      let resolved = false;
+      const contracts = runContracts(store, run.id);
       if (merge.code !== 0) {
         const files = await conflictedFiles(dir);
-        await git(dir, ['merge', '--abort'], { allowFail: true });
-        applyIntegrateResult(store, now(), epic.id, {
-          ok: false,
-          output: files.length ? `merge conflict in ${files.join(', ')}` : merge.stderr,
-        });
-        return;
+        if (files.length && files.every((f) => contracts.includes(f))) {
+          // The run branch is authoritative for contracts: an epic past
+          // EXECUTING missed a later change, so keep the run branch's version.
+          await git(dir, [LITERAL, 'checkout', '--ours', '--', ...files]);
+          await git(dir, [LITERAL, 'add', '--', ...files]);
+          await git(dir, ['commit', '-q', '--no-edit']);
+          resolved = true;
+        } else {
+          await git(dir, ['merge', '--abort'], { allowFail: true });
+          applyIntegrateResult(store, now(), epic.id, {
+            ok: false,
+            output: files.length ? `merge conflict in ${files.join(', ')}` : merge.stderr,
+          });
+          return;
+        }
+      } else if (contracts.length) {
+        // A clean merge can still bring back an older contract (the epic kept
+        // a version the run branch has since replaced): restore the run's.
+        const kept = (
+          await git(exchange, [
+            LITERAL,
+            'ls-tree',
+            '-r',
+            '-z',
+            '--name-only',
+            runTip,
+            '--',
+            ...contracts,
+          ])
+        ).stdout
+          .split('\0')
+          .filter(Boolean);
+        if (kept.length) {
+          await git(dir, [LITERAL, 'checkout', runTip, '--', ...kept]);
+          const same = await git(dir, ['diff', '--cached', '--quiet'], { allowFail: true });
+          if (same.code !== 0) {
+            await git(dir, ['commit', '-q', '--amend', '--no-edit']);
+            resolved = true;
+          }
+        }
       }
       // The run branch had nothing else: the merged tree is the epic's verified tree.
-      if (runTip !== epic.fork_sha) {
-        const verdict = await check(dir, [settings.verify]);
+      if (resolved || runTip !== epic.fork_sha) {
+        const verdict = await check(dir, checks);
         if (!verdict.ok) {
           applyIntegrateResult(store, now(), epic.id, { ok: false, output: verdict.output });
           return;
@@ -243,8 +313,125 @@ export const createIntegrator = ({
     if (runDone) await onRunDone(run.id);
   };
 
+  /**
+   * Commit an approved contract change on the run branch and on each epic
+   * still planning or executing, or escalated before it had tasks. Tasks
+   * never write contracts, so the same files on top of each tip is exact.
+   * Check every tree, then move them all.
+   * Epics in their final review meet the change when they integrate.
+   * @param {any} run
+   */
+  const applyContract = async (run) => {
+    const pending = JSON.parse(run.pending_contract);
+    const message = `superswarm: contract change: ${firstLine(pending.ruling)}`;
+    const fail = (/** @type {string} */ output) =>
+      applyContractResult(store, now(), run.id, { ok: false, output });
+    const runRef = `refs/heads/${run.run_branch}`;
+    const runTip = await gitOut(exchange, ['rev-parse', runRef]);
+    const runSha = await commitFiles({
+      repo: exchange,
+      parent: runTip,
+      files: pending.files,
+      message,
+    });
+    // The run tree carries every integrated epic: each one's Verify must still hold.
+    const integrated = store
+      .all(
+        "SELECT verify_cmd FROM epics WHERE run_id = ? AND status = 'INTEGRATED' ORDER BY slug",
+        run.id,
+      )
+      .map((e) => e.verify_cmd);
+    const runCheck = await check(await worktreeAt(`run-${run.id}`, runSha), [
+      settings.verify,
+      ...integrated,
+    ]);
+    if (!runCheck.ok)
+      return fail(`the run branch fails its checks with the change:\n${runCheck.output}`);
+    /** @type {{ ref: string, newSha: string, oldSha: string | null }[]} */
+    const updates = [{ ref: runRef, newSha: runSha, oldSha: runTip }];
+    /** @type {Record<string, string>} */
+    const epicTips = {};
+    for (const epic of store.all(
+      // An escalated epic with no tasks yet is retried by planning again from
+      // its tip, so that tip takes the change too.
+      `SELECT * FROM epics e WHERE run_id = ? AND (status IN ('PLANNING', 'EXECUTING')
+         OR (status = 'ESCALATED' AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.epic_id = e.id)))
+       ORDER BY slug`,
+      run.id,
+    )) {
+      const ref = `refs/heads/${epic.branch}`;
+      const found = await git(exchange, ['rev-parse', '-q', '--verify', ref], { allowFail: true });
+      const tip = found.code === 0 ? found.stdout.trim() : epic.tip_sha;
+      const sha = await commitFiles({ repo: exchange, parent: tip, files: pending.files, message });
+      const verdict = await check(await worktreeAt(epic.id, sha), [
+        settings.verify,
+        epic.verify_cmd,
+      ]);
+      if (!verdict.ok)
+        return fail(`epic ${epic.slug} fails its checks with the change:\n${verdict.output}`);
+      updates.push({ ref, newSha: sha, oldSha: found.code === 0 ? tip : null });
+      epicTips[epic.id] = sha;
+    }
+    // Cancelled while the checks ran: move nothing. The status check and the
+    // start of the publish happen in one tick, and a cancel waits for the
+    // publish to be recorded, so the refs and the run never disagree.
+    if (!['EXECUTING', 'PAUSED'].includes(getRun(store, run.id)?.status))
+      return fail('the run was cancelled before the change was published');
+    const published = await publishing(async () => {
+      onPublish(run.id);
+      if (!(await casRefs(exchange, updates))) {
+        fail(`${run.run_branch} or an epic branch moved`);
+        return false;
+      }
+      applyContractResult(store, now(), run.id, { ok: true, runSha, epicTips });
+      return true;
+    });
+    if (!published) return;
+    log(
+      `applied a contract change to ${run.run_branch} and ${Object.keys(epicTips).length} epic(s)`,
+    );
+    await onRunBranch(run.id);
+  };
+
+  /** @type {Promise<unknown> | null} */
+  let publish = null;
+  /**
+   * Run `fn`, which moves refs and records the result, as one section that
+   * `quiesce` waits for.
+   * @template T @param {() => Promise<T>} fn @returns {Promise<T>}
+   */
+  const publishing = (fn) => {
+    // Mark the section before `fn` starts, so even a cancel made from inside
+    // it waits for the whole section.
+    const p = Promise.resolve().then(fn);
+    publish = p;
+    const clear = () => {
+      if (publish === p) publish = null;
+    };
+    p.then(clear, clear);
+    return p;
+  };
+
+  /** Wait until no publish is in flight. */
+  const quiesce = async () => {
+    while (publish) await publish.catch(() => {});
+  };
+
   /** One unit of work; false when there was none. */
   const step = async () => {
+    const run = nextContractChange(store);
+    if (run) {
+      try {
+        await applyContract(run);
+      } catch (error) {
+        log(`contract change for ${run.id} failed: ${/** @type {Error} */ (error).message}`);
+        applyContractResult(store, now(), run.id, {
+          ok: false,
+          output: /** @type {Error} */ (error).message,
+        });
+      }
+      return true;
+    }
     const task = nextMergeCandidate(store);
     if (task) {
       try {
@@ -299,5 +486,19 @@ export const createIntegrator = ({
     kick,
     /** Resolves when no merge is in progress. */
     idle: () => loop ?? Promise.resolve(),
+    /** Resolves once no ref update is between moving the refs and recording it. */
+    quiesce,
+    publishing,
+    /**
+     * Run `fn` at a moment no publish is in flight, in the same tick as the
+     * check, so no publish can start between the wait and `fn`.
+     * @template T @param {() => T} fn @returns {Promise<T>}
+     */
+    whenIdle: async (fn) => {
+      for (;;) {
+        await quiesce();
+        if (!publish) return fn();
+      }
+    },
   };
 };

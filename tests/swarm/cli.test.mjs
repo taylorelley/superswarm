@@ -77,3 +77,21 @@ test('doctor passes with a runner module and fails without an OpenCode URL', asy
   assert.equal(bad.code, 1);
   assert.match(bad.stdout, /^FAIL opencode: swarm\.opencode\.url is not set/m);
 });
+
+test('budget flags take --flag=value, and unknown or empty flags fail closed', async (t) => {
+  const { cli } = await cliRepo({ plan: PLAN });
+  t.after(() => cli(['stop']));
+  const unknown = await cli(['start', 'docs/plan.md', '--budget-usdd', '5']);
+  assert.equal(unknown.code, 2);
+  assert.match(unknown.stderr, /unknown flag --budget-usdd/);
+  const empty = await cli(['start', 'docs/plan.md', '--budget-usd=']);
+  assert.notEqual(empty.code, 0);
+  assert.match(empty.stderr, /--budget-usd needs a number/);
+  const blank = await cli(['start', 'docs/plan.md', '--budget-usd', ' ']);
+  assert.notEqual(blank.code, 0);
+  assert.match(blank.stderr, /--budget-usd needs a number/);
+  const capped = await cli(['start', 'docs/plan.md', '--budget-usd=0.5']);
+  assert.equal(capped.code, 0, capped.stderr);
+  const status = JSON.parse((await cli(['status', '--json'])).stdout);
+  assert.equal(status.runs[0].budget.usd, 0.5);
+});
