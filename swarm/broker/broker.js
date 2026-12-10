@@ -221,16 +221,27 @@ export const createBroker = async ({
       now,
     });
     remote = { host, port: started.port, close: started.close, fingerprint: tlsFiles.fingerprint };
-    fs.writeFileSync(remoteFile, JSON.stringify({ host, port: started.port }));
+    fs.writeFileSync(`${remoteFile}.tmp`, JSON.stringify({ host, port: started.port }));
+    fs.renameSync(`${remoteFile}.tmp`, remoteFile);
     log(`listening for remote nodes on https://${host}:${started.port}`);
     return remote;
   };
-  if (fs.existsSync(remoteFile)) {
-    const saved = JSON.parse(fs.readFileSync(remoteFile, 'utf8'));
-    await listenRemote(saved.host, saved.port).catch((error) =>
+  /** The saved node address, or null when absent or unreadable. */
+  const savedRemote = () => {
+    try {
+      const saved = JSON.parse(fs.readFileSync(remoteFile, 'utf8'));
+      return typeof saved?.host === 'string' && Number.isInteger(saved.port) ? saved : null;
+    } catch (error) {
+      if (/** @type {any} */ (error).code !== 'ENOENT')
+        log(`ignoring an unreadable ${remoteFile}: ${/** @type {any} */ (error).message}`);
+      return null;
+    }
+  };
+  const saved0 = savedRemote();
+  if (saved0)
+    await listenRemote(saved0.host, saved0.port).catch((error) =>
       log(`not listening for remote nodes: ${error.message}`),
     );
-  }
 
   /**
    * A join token for remote nodes, listening first if needed.
@@ -240,9 +251,7 @@ export const createBroker = async ({
     checkAmounts({ ttlMs, uses }, '');
     if (!Number.isInteger(uses) || uses < 1)
       throw Object.assign(new Error('uses must be a whole number of at least 1'), { status: 400 });
-    const saved =
-      remote ??
-      (fs.existsSync(remoteFile) ? JSON.parse(fs.readFileSync(remoteFile, 'utf8')) : null);
+    const saved = remote ?? savedRemote();
     const r = await listenRemote(
       host || saved?.host || defaultHost(),
       port ?? saved?.port ?? DEFAULT_PORT,

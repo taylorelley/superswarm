@@ -115,3 +115,20 @@ test('the admin API offers invite, nodes and revoke', async (t) => {
   assert.equal(ghost.status, 404);
   assert.match(ghost.body.error, /no remote node ghost/);
 });
+
+test('a garbage remote.json does not stop the broker, and an invite still works', async (t) => {
+  const repo = await makeRepo();
+  const swarmDir = path.join(repo, '.swarm');
+  fs.mkdirSync(swarmDir, { recursive: true });
+  fs.writeFileSync(path.join(swarmDir, 'remote.json'), '{"host": "127.0.0.1", "po');
+  const broker = await brokerFor(repo);
+  t.after(() => broker.stop());
+  assert.equal(broker.remote(), null, 'not listening for remote nodes');
+  const r = await broker.invite({ host: '127.0.0.1', port: 0, ttlMs: 60_000, uses: 1 });
+  assert.match(r.url, /^https:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(swarmDir, 'remote.json'), 'utf8')).host,
+    '127.0.0.1',
+    'rewritten whole',
+  );
+});
