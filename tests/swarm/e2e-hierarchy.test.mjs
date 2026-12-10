@@ -86,8 +86,9 @@ test('a three-epic run plan with a contract finishes as three stacked branches',
   assert.equal(facts.contractTasks, 0);
   const bySlug = Object.fromEntries(facts.epics.map((e) => [e.slug, e]));
   assert.equal(bySlug.api.fork_sha, bySlug.core.run_sha, 'api forked once core was integrated');
-  // api and cli both depend only on core: their relative order is the run's to pick.
-  assert.equal(facts.epics[0].slug, 'core', 'core integrates first');
+  // cli depends on nothing, so only api-after-core is fixed by the plan.
+  const order = facts.epics.map((e) => e.slug);
+  assert.ok(order.indexOf('core') < order.indexOf('api'), `core before api: ${order}`);
 
   const stack = await cli(['stack', '--json']);
   assert.equal(stack.code, 0, stack.stderr);
