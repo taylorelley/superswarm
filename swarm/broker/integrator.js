@@ -400,6 +400,11 @@ export const createIntegrator = ({
     return p;
   };
 
+  /** Wait until no publish is in flight. */
+  const quiesce = async () => {
+    while (publish) await publish.catch(() => {});
+  };
+
   /** One unit of work; false when there was none. */
   const step = async () => {
     const run = nextContractChange(store);
@@ -470,8 +475,18 @@ export const createIntegrator = ({
     /** Resolves when no merge is in progress. */
     idle: () => loop ?? Promise.resolve(),
     /** Resolves once no ref update is between moving the refs and recording it. */
-    quiesce: async () => {
-      while (publish) await publish.catch(() => {});
+    quiesce,
+    publishing,
+    /**
+     * Run `fn` at a moment no publish is in flight, in the same tick as the
+     * check, so no publish can start between the wait and `fn`.
+     * @template T @param {() => T} fn @returns {Promise<T>}
+     */
+    whenIdle: async (fn) => {
+      for (;;) {
+        await quiesce();
+        if (!publish) return fn();
+      }
     },
   };
 };

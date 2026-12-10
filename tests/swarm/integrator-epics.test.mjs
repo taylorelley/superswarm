@@ -407,6 +407,20 @@ test('a cancel that arrives while a contract change moves the refs waits for it 
   assert.equal(s.store.get('SELECT status FROM runs').status, 'CANCELLED');
 });
 
+test('a cancel that finds nothing publishing still waits for a publish that starts before it lands', async () => {
+  const s = await setup();
+  const order = [];
+  // The broker's cancel finds the queue idle; in that same tick the merge
+  // queue starts a publish. The cancel must land after it, not inside it.
+  const cancel = s.integrator.whenIdle(() => order.push('cancel'));
+  const publish = s.integrator.publishing(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+    order.push('publish');
+  });
+  await Promise.all([cancel, publish]);
+  assert.deepEqual(order, ['publish', 'cancel']);
+});
+
 test('a contract whose name git would quote is restored on a clean merge', async () => {
   const s = await setup({}, { extra: ['docs'], contract: 'café.txt' });
   await s.approve('docs', { 'docs/a.txt': 'd\n' });
