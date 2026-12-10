@@ -57,6 +57,11 @@ const taskLine = (t) => {
 export const renderStatus = (status, { now = Date.now(), all = false } = {}) => {
   if (!status.runs.length) return 'No swarm runs yet. Start one with: superswarm start <plan.md>';
   const runs = all ? status.runs : status.runs.slice(0, 1);
+  /** @param {string} id */
+  const nodeName = (id) => {
+    const node = (status.nodes ?? []).find((/** @type {any} */ n) => n.id === id);
+    return !node || node.is_local ? id : node.name;
+  };
   const lines = [];
   for (const run of runs) {
     const live = run.tasks.filter((/** @type {any} */ t) => t.status !== 'CANCELLED');
@@ -90,7 +95,7 @@ export const renderStatus = (status, { now = Date.now(), all = false } = {}) => 
           .filter(Boolean)
           .join(' ');
         lines.push(
-          `    ${j.kind}${where ? ` ${where}` : ''} on ${j.lease_node} (${ago(now - j.updated_at)})`,
+          `    ${j.kind}${where ? ` ${where}` : ''} on ${nodeName(j.lease_node)} (${ago(now - j.updated_at)})`,
         );
       }
     }
@@ -102,6 +107,37 @@ export const renderStatus = (status, { now = Date.now(), all = false } = {}) => 
       if (!isFlat(run)) lines.push(`  stacked PRs: superswarm stack ${run.id}`);
     }
   }
+  const remote = (status.nodes ?? []).filter(
+    (/** @type {any} */ n) => !n.is_local && n.status !== 'REVOKED',
+  );
+  if (remote.length) {
+    lines.push(
+      `nodes: ${remote.map((/** @type {any} */ n) => `${n.name} ${n.status.toLowerCase()}`).join(', ')}`,
+    );
+  }
+  return lines.join('\n');
+};
+
+/**
+ * The broker's nodes, for `superswarm nodes`.
+ * @param {{ nodes: any[], remote: { host: string, port: number, fingerprint: string } | null }} o
+ * @param {{ now?: number }} [opts]
+ */
+export const renderNodes = ({ nodes, remote }, { now = Date.now() } = {}) => {
+  const lines = [
+    remote
+      ? `listening for remote nodes on https://${remote.host}:${remote.port}`
+      : 'not listening for remote nodes: superswarm invite starts that',
+  ];
+  for (const n of nodes) {
+    const version = n.versions?.superswarm ? ` superswarm ${n.versions.superswarm}` : '';
+    const seen = n.is_local ? '' : `, seen ${ago(now - n.last_seen_at)} ago`;
+    lines.push(
+      `  ${n.is_local ? 'local' : n.name} — ${n.status} — ${n.leased}/${n.max_agent_jobs} job(s)${version}${seen}`,
+    );
+  }
+  if (nodes.some((n) => !n.is_local && n.status !== 'REVOKED'))
+    lines.push('revoke one with: superswarm nodes revoke <name>');
   return lines.join('\n');
 };
 
