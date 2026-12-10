@@ -187,3 +187,31 @@ test('a result that cannot be delivered still reports what the job spent', async
   await until(() => store.get('SELECT spent_micros FROM runs').spent_micros >= 500000);
   await daemon.stop();
 });
+
+test('a delivery that fails after the node was stopped does not report a failure', async () => {
+  const { client, jobStatus } = setup(1);
+  let release;
+  const gate = new Promise((r) => (release = r));
+  let attempted = false;
+  const failures = [];
+  const wrapped = {
+    ...client,
+    complete: async () => {
+      attempted = true;
+      await gate;
+      throw Object.assign(new Error('refused'), { status: 400 });
+    },
+    fail: async (...a) => {
+      failures.push(a);
+      return client.fail(...a);
+    },
+  };
+  const daemon = daemonFor(wrapped, async () => ({ outcome: 'done' }));
+  await daemon.start();
+  await until(() => attempted);
+  const stopping = daemon.stop();
+  release();
+  await stopping;
+  assert.equal(failures.length, 0, 'nothing reported for a node that was stopped');
+  assert.equal(jobStatus()[0].status, 'LEASED');
+});

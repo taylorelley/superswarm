@@ -105,6 +105,8 @@ export const createNodeDaemon = ({
           await deliver(() => client.complete(id, job.id, job.epoch, result), controller);
         } catch (error) {
           const message = /** @type {Error} */ (error).message;
+          // Stopped, or the lease was lost meanwhile: the broker owns the job again.
+          if (lost() || stopped) return;
           log(`could not deliver the result of job ${job.id}: ${message}`);
           // The broker may never see the result: at least count what it spent.
           await reportFailure(`could not deliver the result: ${message}`, result?.usage);
