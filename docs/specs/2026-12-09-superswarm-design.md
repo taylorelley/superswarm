@@ -424,7 +424,8 @@ writer, the interface is small: `transaction(fn)` plus typed queries.
 | `swarm/<run>` | scheduler (`INTEGRATE`) | The run branch. Starts at `base_sha` plus the contract commit. |
 | `swarm-epic/<run>/<slug>` | scheduler (merge queue) | Forks from `swarm/<run>` once the epic's dependencies are integrated; the ref itself is created at the epic's first merge (for a flat plan, the single epic `main`'s branch exists from the start). Not under `swarm/<run>/`: git can't hold a branch and a branch below it. |
 | `swarm-stack/<run>/<NN>-<slug>` | `superswarm stack` | One per integrated epic, at the run-branch commit that merged it, in integration order: the stacked-PR layers. Copied into the user's repository. |
-| `refs/swarm/<run>/j/<job>/<epoch>` | the node holding that lease | A job's result. Write-once, one per epoch. |
+| `refs/swarm/<run>/j/<job>/<epoch>` | a local node holding that lease; for a remote node, the broker when it accepts the result | A job's result. Write-once, one per epoch. |
+| `refs/swarm/<run>/in/<job>/<epoch>` | the remote node holding that lease | A remote job's upload: scratch, read only when its result is accepted, then deleted. |
 
 ### 8.3 Contract commit
 
@@ -473,7 +474,8 @@ is a known throughput lever if §1.3's second bottleneck becomes the limit.
   resumed OpenCode session finds its directory again; one per job for
   reviews. Each is created detached at the job's start commit and removed
   when the job ends. The agent commits.
-  The node pushes `HEAD:refs/swarm/<run>/j/<job>/<epoch>`.
+  The node pushes `HEAD:refs/swarm/<run>/j/<job>/<epoch>` (a remote node
+  pushes to the job's upload ref, `refs/swarm/<run>/in/<job>/<epoch>`).
 - `setup_cmd` from the run config runs once per worktree, with a dependency
   cache keyed by lockfile hash. A pool of pre-warmed worktrees is a later
   optimization.
@@ -519,12 +521,13 @@ operators are out of scope (§2).
 
 | Control | Mechanism |
 |---|---|
-| Exposure | Loopback by default. `/swarm invite` binds a chosen interface (it suggests Tailscale or LAN) and says so. |
-| Transport | TLS on every non-loopback interface. A self-signed cert is generated once, and the join token carries its SHA-256 fingerprint, which the node pins. No plain-HTTP fallback. |
-| Join | HMAC-signed token (WebCrypto, no JWT library) containing broker URL, cert fingerprint, expiry and max uses. `/swarm invite --ttl 24h --uses 1`. |
-| Node identity | Joining trades the token for a random per-node credential, stored hashed. `/swarm nodes revoke <name>` revokes it. |
-| Git writes | `git http-backend` runs against the exchange repo only. The push URL encodes `(job, epoch)`, and the broker checks the lease before spawning the backend. It sets `REMOTE_USER` and `SWARM_ALLOWED_REF=refs/swarm/<run>/j/<job>/<epoch>`. The exchange repo's `pre-receive` hook rejects every other ref update, including deletes. |
-| Git reads | Any authenticated node can fetch. Nodes see the code. That's acceptable under the threat model and documented. |
+| Exposure | Loopback by default. `superswarm invite --host <addr>` starts a second, TLS-only listener for nodes on that address (default: the first non-loopback IPv4 address, port 7420) and says so. The admin API stays on loopback. |
+| Transport | TLS on the node listener, never plain HTTP. A self-signed cert (made once with `openssl`, naming every invited host) is kept in `.swarm/tls/`. The join token carries its SHA-256 fingerprint, which the node pins for every request and gives git as its only CA. Inviting on a new host makes a new cert, so earlier nodes must join again. |
+| Join | Token = base64url(JSON `{ v, id, url, fp, exp }`) + HMAC-SHA256 with `.swarm/secret` (`node:crypto`, no JWT library). Uses are counted by the broker in an `invites` table, not trusted from the token. `superswarm invite --ttl 24h --uses 1`. Not offered through `/swarm`: the token is a credential and the command's output enters the session. |
+| Node identity | Joining trades the token for a random per-node credential (`Authorization: Bearer <node>.<secret>`), stored as a SHA-256 hash. `superswarm nodes revoke <name>` clears it and requeues the node's leases. |
+| Git writes | `git http-backend` runs against the exchange repo only (`/git/exchange.git`, upload-pack only). A push goes to `/git/push/<job>/<epoch>/exchange.git` (receive-pack only); the broker checks the lease before spawning the backend, which it runs with `REMOTE_USER` and `SWARM_ALLOWED_REF=refs/swarm/<run>/in/<job>/<epoch>`, the job's upload ref. A `pre-receive` hook, set through `core.hooksPath` for these pushes only, rejects every other ref update, including deletes. A remote result must name the job's result ref, and its upload ref must hold the commit it reports; the broker then creates the result ref (create, never move) inside the transaction that checks the lease and records the result. A push still arriving when its lease is lost can change only its upload ref. |
+| Git reads | Any authenticated node can fetch. Nodes see the code. That's acceptable under the threat model and documented. A node keeps its credential in its partial-clone cache's config (mode 0600), so git run by an agent in a worktree can fetch missing objects. |
+| Protocol | Every node request carries `x-superswarm-protocol`. A mismatch gets `426` with the command that runs the broker's version; the node stops. |
 | Untrusted results | Node gate results are advisory. The merge queue re-runs scope and verify on a `trusted_integrator` node: the coordinator by default. |
 | Agent permissions | Workers run OpenCode in worker mode with superagent's roster permissions: no `subagent`, `edit` limited to the worktree. Containerized jobs are an option for later. |
 | Cost | Budgets and caps (§11), plus `/swarm pause` and `/swarm cancel`. |
@@ -621,15 +624,19 @@ superswarm/                  (fork of superagent; upstream remote kept)
 2. **First swarm run:** `swarm-execution` calls `swarm_start`. The plugin
    starts the broker if it isn't running (loopback, `.swarm/` created and
    git-ignored). The broker registers its built-in local node.
-3. **Add a machine:** `/swarm invite` asks which interface to bind, creates
-   the TLS cert if needed, and prints:
+3. **Add a machine:** `superswarm invite [--host H] [--port P]`, in a
+   terminal, binds the node listener, creates the TLS cert if needed, and
+   prints:
    `npx github:taylorelley/superswarm join https://100.64.0.12:7420 --token …`
-4. **Join** runs preflight checks (`git ≥ 2.38`, `opencode` present and its
-   version, the needed provider credentials for at least one slot), profiles
-   the machine, prints the slots it can serve, and asks for confirmation.
-   `--daemon` installs a systemd user unit or a launchd agent.
-   `superswarm doctor` explains every failed check. Join never installs
-   OpenCode silently: it prints the command to run.
+4. **Join** runs preflight checks (`git ≥ 2.38`; the OpenCode server at
+   `--opencode-url` answers), profiles the machine (CPUs, memory, suggested
+   slots), prints what it found and asks for confirmation (`--yes` skips it).
+   Then it works in the foreground; `superswarm node` restarts it later.
+   The repository's job settings (`verify`, `setup`, …) come from the broker
+   at register. `--daemon` (a systemd user unit or launchd agent) is phase 4.
+   `superswarm doctor` on a node checks each broker it joined: reachable,
+   same certificate, same protocol. Join never installs OpenCode: it says
+   what is missing.
 
 ---
 
@@ -638,7 +645,7 @@ superswarm/                  (fork of superagent; upstream remote kept)
 | Failure | Behaviour |
 |---|---|
 | Node dies mid-job | Lease expires and job → `READY`, `infra_retries+1`. More than 3 → `ESCALATED (INFRA)`. |
-| Node partitioned, keeps working | Its epoch is stale, so push and result get `409`. The node discards the worktree. |
+| Node partitioned, keeps working | Its lease expires and the job runs elsewhere at a new epoch. The old epoch's push and result get `409`; its next heartbeat reports the lease lost and the node aborts the job. |
 | Broker killed | On restart, leases get a grace period and nodes renew. Merged work is in the exchange repo and the database. Integration worktrees are rebuilt. |
 | Coordinator laptop sleeps | Nodes retry with jittered backoff, and running jobs carry on locally. On wake, grace and renewal apply. |
 | Merge conflict in queue | Plan defect → `ADJUDICATE` (revise, split, or a ruling). Never auto-resolved. |
@@ -647,7 +654,8 @@ superswarm/                  (fork of superagent; upstream remote kept)
 | Contract needs to change | `contract_change` → `ARCHITECT_DECISION` → commit to run branch → merge into running epics. |
 | Budget exhausted | Run `PAUSED`. Panel and `/swarm status` say why. `/swarm resume --budget +$20`. |
 | Provider rate-limited | Per-provider cap; failed requests back off inside the runner. Repeated 429s lower that provider's cap automatically for the run. |
-| Node version mismatch | No leases. `doctor` prints the upgrade command. |
+| Node version mismatch | Protocol mismatch: `426` on every request, so no leases; the node stops and prints the upgrade command, as does `doctor`. |
+| Node revoked | `401` on its next request: no fetch, push or lease. Its leases are requeued at once and the node process stops. |
 
 ---
 
@@ -680,6 +688,7 @@ run.
 **Phase 3 — Remote nodes.** TLS, join tokens, node credentials, git
 smart-HTTP with the ref ACL, partial-clone workspaces, dependency cache,
 `join` / `doctor` / `invite`, protocol versioning.
+Plan: `docs/superagent/plans/2026-12-09-swarm-phase-3.md`.
 *Exit:* local node plus 2 remote Linux/macOS nodes. Pulling a node's network
 mid-job leads to the job being reaped and re-run, and the stale push being
 rejected. A revoked node can't fetch.

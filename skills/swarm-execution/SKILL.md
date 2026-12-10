@@ -138,4 +138,13 @@ local edits to those branches are overwritten. Hand off with
 branch below it, the first on the branch the run started from. Include the
 run's rulings in the PR descriptions.
 
+## Remote nodes
+
+Other machines your human partner controls can take jobs as remote nodes
+(docs/swarm.md, "Remote nodes"). The join token is a credential: your human
+partner makes it with `superswarm invite` in a terminal. Never ask for a
+token, and never print or relay one. `scripts/swarm nodes` lists the nodes;
+`scripts/swarm nodes revoke <name>` shuts one out, and only on your human
+partner's request.
+
 Never edit `.swarm/`: it is the broker's state.
