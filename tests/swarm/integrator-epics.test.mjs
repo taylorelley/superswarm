@@ -45,7 +45,10 @@ const epic = (slug, deps, writeGlobs, verify = null) => ({
 });
 
 /** A run of two epics, `core` then `api`, building on one contract file. */
-const setup = async (settings = {}, { apiVerify = null, coreVerify = null, options = {} } = {}) => {
+const setup = async (
+  settings = {},
+  { apiVerify = null, coreVerify = null, options = {}, extra = [] } = {},
+) => {
   const repo = await makeRepo();
   const swarmDir = path.join(tmpDir('swarm-epics'), '.swarm');
   const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
@@ -75,11 +78,15 @@ const setup = async (settings = {}, { apiVerify = null, coreVerify = null, optio
       epics: [
         epic('core', [], ['core/**'], coreVerify),
         epic('api', ['core'], ['api/**'], apiVerify),
+        ...extra.map((slug) => epic(slug, [], [`${slug}/**`])),
       ],
     },
     epicPlans: {
       core: { title: 'core', tasks: [task(1, ['core/a.txt'])] },
       api: { title: 'api', tasks: [task(1, ['api/a.txt'])] },
+      ...Object.fromEntries(
+        extra.map((slug) => [slug, { title: slug, tasks: [task(1, [`${slug}/a.txt`])] }]),
+      ),
     },
     options,
   });
@@ -287,4 +294,27 @@ test('a contract change that fails one epic check moves no ref and creates no ep
   const row = s.store.get('SELECT * FROM tasks WHERE id = ?', t.id);
   assert.equal(row.status, 'ESCALATED');
   assert.match(row.reason, /epic core fails its checks with the change/);
+});
+
+test('a second contract change meets an epic in final review: its integration keeps the run branch contract', async () => {
+  const s = await setup({}, { ...ADJUDICATE, extra: ['docs', 'ui'] });
+  // docs integrates first, so the run branch moves on from where core forked.
+  await s.approve('docs', { 'docs/a.txt': 'd\n' });
+  await s.integrator.kick();
+  s.finalReview('docs');
+  await s.integrator.kick();
+  approveChange(s, 'v2\n', 'ui');
+  await s.integrator.kick();
+  await s.approve('core', { 'core/a.txt': 'a\n' });
+  await s.integrator.kick();
+  assert.equal(s.epicRow('core').status, 'FINAL_REVIEW');
+  approveChange(s, 'v3\n', 'ui');
+  await s.integrator.kick();
+  assert.equal(s.epicRow('core').status, 'FINAL_REVIEW', 'the change does not touch core');
+  s.finalReview('core');
+  await s.integrator.kick();
+  assert.equal(s.epicRow('core').status, 'INTEGRATED', s.epicRow('core').final_findings);
+  const runTip = await s.ref(runBranch('r1'));
+  assert.equal(await gitOut(s.exchange, ['show', `${runTip}:contract.txt`]), 'v3');
+  assert.equal(await gitOut(s.exchange, ['show', `${runTip}:core/a.txt`]), 'a');
 });

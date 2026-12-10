@@ -217,17 +217,28 @@ export const createIntegrator = ({
         ],
         { allowFail: true },
       );
+      let resolved = false;
       if (merge.code !== 0) {
         const files = await conflictedFiles(dir);
-        await git(dir, ['merge', '--abort'], { allowFail: true });
-        applyIntegrateResult(store, now(), epic.id, {
-          ok: false,
-          output: files.length ? `merge conflict in ${files.join(', ')}` : merge.stderr,
-        });
-        return;
+        const contracts = runContracts(store, run.id);
+        if (files.length && files.every((f) => contracts.includes(f))) {
+          // The run branch is authoritative for contracts: an epic past
+          // EXECUTING missed a later change, so keep the run branch's version.
+          await git(dir, ['checkout', '--ours', '--', ...files]);
+          await git(dir, ['add', '--', ...files]);
+          await git(dir, ['commit', '-q', '--no-edit']);
+          resolved = true;
+        } else {
+          await git(dir, ['merge', '--abort'], { allowFail: true });
+          applyIntegrateResult(store, now(), epic.id, {
+            ok: false,
+            output: files.length ? `merge conflict in ${files.join(', ')}` : merge.stderr,
+          });
+          return;
+        }
       }
       // The run branch had nothing else: the merged tree is the epic's verified tree.
-      if (runTip !== epic.fork_sha) {
+      if (resolved || runTip !== epic.fork_sha) {
         const verdict = await check(dir, checks);
         if (!verdict.ok) {
           applyIntegrateResult(store, now(), epic.id, { ok: false, output: verdict.output });
