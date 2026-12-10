@@ -71,12 +71,12 @@ once the package is installed.
 | `resume [run] [--budget-usd +N] [--budget-tokens +N]` | Start leasing again, first raising the budget. Refused while the run is over budget. |
 | `rulings [run] [--json]` | Every decision the leads and the architect made, with what led to it. |
 | `stack [run] [--json]` | One branch per integrated epic, for stacked PRs (below). |
-| `retry <task-or-epic-id>` | Run an escalated task again from scratch, or an escalated epic from its final review (or from planning, if it never got a task plan). |
+| `retry <task-or-epic-id>` | Run an escalated task again from scratch, or an escalated epic from its final review (or from planning, if it never got a task plan). An epic the lead aborted cannot be retried: cancel the run and start a new one. Does not un-pause a run that is over its budget. |
 | `sync [run]` | Copy the run branch into your repository now, finished or not. |
 | `stop` | Stop the broker. Unfinished runs resume when it next starts. |
 | `doctor` | Check what a run needs. |
 
-`run` defaults to the latest run.
+`run` defaults to the latest run. Value flags take `--flag N` or `--flag=N`; unknown flags are rejected. Plan paths, and `**Plan:**` paths in a run plan, must be inside the repository. The HTTP API answers a bad budget amount with 400. Raising the budget of an uncapped run sets a cap of what it has spent plus N.
 
 ## Run plans: epics and contracts
 
@@ -119,7 +119,9 @@ commit; that commit is the start of `swarm/<run>`. Then:
    job asks the epic's lead for a task plan, checks that it parses and that
    every file stays inside the epic's `Writes` and off the contracts, and has
    `plan-reviewer` review it, for up to `swarm.planRounds` rounds. A plan that
-   is still not approved escalates the epic to you.
+   is still not approved escalates the epic to you. A `**Plan:**` you name is
+   checked mechanically at start and is not reviewed by `plan-reviewer`; only
+   a lead-written plan is.
 3. **Tasks** then run exactly as in a flat plan (below), on the epic's
    branch `swarm-epic/<run>/<slug>`. Every merged tree also passes the
    epic's `**Verify:**`.
@@ -148,8 +150,11 @@ node and in the broker):
   infrastructure failures and epic-level failures come straight to you.
 - **`ARCHITECT_DECISION`**: a lead's `contract_change` request. On approval
   the merge queue commits the new contract files on the run branch and on
-  every epic still planning or executing, checks each tree, and only then
+  every epic still planning or executing, checks each tree (the run tree with
+  `swarm.verify` and the `Verify` of every integrated epic), and only then
   moves the branches; the task that asked starts again on top of the change.
+  An epic already in final review meets the change when it integrates; if
+  that merge conflicts only in contract files, the run branch's version wins.
 
 Every decision is recorded as a `RULING` event: `superswarm rulings`.
 
@@ -173,6 +178,9 @@ your repository, `swarm-stack/<run>/01-<slug>`, `02-…`, in the order the
 epics reached the run branch. Each points at the run-branch commit that
 merged its epic, so each branch's diff from the one below is exactly one
 epic (the first also holds the contracts), and the top one is `swarm/<run>`.
+Each branch holds everything below it. `stack` also works mid-run, on the
+epics integrated so far; running it again force-updates `swarm-stack/<run>/*`,
+so local edits to those branches are overwritten.
 Open one PR per branch against the branch below it, the first against the
 branch the run started from; `superagent:using-stacked-prs` does this.
 
@@ -238,7 +246,7 @@ All under `swarm` in `superagent.json`:
 | `maxAgentJobs` | `4` | Concurrent agent jobs on this machine. |
 | `maxVerify` | half the cores | Concurrent check commands. |
 | `gateRetries` | `2` | In-session retries after a failed gate. |
-| `deadlines` | `IMPLEMENT`/`FIX` 45, reviews 15, final review 30, `PLAN_EPIC` 30, `ADJUDICATE`/`ARCHITECT_DECISION` 20 | Minutes per job. A write job past its deadline ends as a fix round; any other job is retried. |
+| `deadlines` | `IMPLEMENT`/`FIX` 45, reviews 15, final review 30, `FINAL_FIX` 45, `PLAN_EPIC` 30, `ADJUDICATE`/`ARCHITECT_DECISION` 20 | Minutes per job. A write job past its deadline ends as a fix round; any other job is retried. |
 | `budget` | `{ "usd": null, "tokens": null }` | Default cap per run; `start --budget-usd/--budget-tokens` overrides. |
 | `adjudicate` | `true` | Send escalated tasks to the lead before a human. |
 | `maxAdjudications` | `2` | Lead rulings per task before it waits for a human. |
@@ -262,7 +270,7 @@ user you are comfortable giving that to.
   `.swarm/broker.log`. A stale broker after a crash is detected and
   replaced automatically.
 - **Tasks escalate with `infrastructure: …`**: the worker could not run the
-  job three times, usually because the OpenCode server is down or the URL is
+  job repeatedly (the 4th failed attempt escalates), usually because the OpenCode server is down or the URL is
   wrong. Run `doctor`, then `retry`.
 - **A task stays `IMPLEMENTING` after a crash**: the broker requeues jobs the
   last broker left running as soon as it starts. `superswarm status` starts

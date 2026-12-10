@@ -58,7 +58,7 @@ commit and does not see uncommitted changes (it warns if there are any).
 Ask your human partner for a budget before a large run; `swarm.budget` in
 `superagent.json` is the default.
 
-A run plan starts every epic that waits on no other epic. An epic without a
+Plan paths (and `**Plan:**` paths) must be inside the repository. A run plan starts every epic that waits on no other epic. An epic without a
 `**Plan:**` is planned by its lead first; each epic forks from the run branch
 once the epics it depends on are in.
 
@@ -98,13 +98,18 @@ budget. `status` names each escalation with its reason:
 - **Still failing after 5 fix rounds**, or **blocked**: show the reason.
   Once the cause is fixed, `scripts/swarm retry <task-id>` runs that task
   again from scratch.
-- **Infrastructure** (runner crashed, lease expired three times): usually
-  the OpenCode server. Check `scripts/swarm doctor`, then `retry`.
-- **An epic's task plan was not approved**, or **the lead aborted an epic**:
-  show the reason. Fixing the run plan is your human partner's decision; an
-  escalated epic can be retried with `scripts/swarm retry <epic-id>`.
+- **Infrastructure** (runner crashed, lease expired or the job failed repeatedly; the 4th failed attempt
+  escalates): usually the OpenCode server. Check `scripts/swarm doctor`, then `retry`.
+- **An epic's task plan was not approved**: show the reason. Fixing the run
+  plan is your human partner's decision; an escalated epic can be retried
+  with `scripts/swarm retry <epic-id>`.
+- **The lead aborted an epic**: it cannot be retried (retry is for escalated
+  epics). The remedy is `scripts/swarm cancel` and a new run with a better
+  plan; show your human partner the reason.
 - **Budget:** the reason says what was spent. Only your human partner may
-  raise it: `scripts/swarm resume --budget-usd +10`.
+  raise it: `scripts/swarm resume --budget-usd +10`. Raising the budget of an
+  uncapped run sets a cap of what it has spent plus N. `retry` does not
+  un-pause a run that is over its budget.
 
 Other commands: `pause`, `resume`, `cancel` (merged work stays on the run
 branch), `sync` (copy the run branch into this repository now), and `stop`
@@ -124,7 +129,10 @@ scripts/swarm stack
 
 It creates one branch per epic, `swarm-stack/<run>/NN-<slug>`, in the order
 the epics reached the run branch, each holding exactly that epic (the first
-also holds the contracts). Hand off with
+also holds the contracts). Each stack branch holds everything below it, so
+each stacked PR's diff is one epic. `stack` also works mid-run, on the epics
+integrated so far; running it again force-updates `swarm-stack/<run>/*`, so
+local edits to those branches are overwritten. Hand off with
 `superagent:finishing-a-development-branch`, which uses
 `superagent:using-stacked-prs`: one PR per stack branch, each based on the
 branch below it, the first on the branch the run started from. Include the

@@ -251,12 +251,13 @@ Rules (superswarm rejects a run plan that breaks them):
   them; only the run's architect can, when a lead asks. No epic's `Writes`
   may cover a contract.
 - **Plan** is optional: a flat task plan for that epic, in this skill's
-  format, whose `Files:` stay inside the epic's `Writes`. Without it the
-  epic's lead writes one when the epic starts, and `plan-reviewer` approves
-  it.
+  format, whose `Files:` stay inside the epic's `Writes`, and which must be
+  inside the repository. It is checked mechanically when the run starts, not
+  reviewed by `plan-reviewer`. Without it the epic's lead writes one when the
+  epic starts, and only that lead-written plan is reviewed by `plan-reviewer`.
 - **Verify** is optional: a check every tree merged into the epic must pass.
 
-Your human partner approves the run plan once. Epic task plans are reviewed
+Your human partner approves the run plan once. Epic task plans the leads write are reviewed
 by `plan-reviewer`, not by your human partner.
 
 ## Execution Handoff

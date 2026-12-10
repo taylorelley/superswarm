@@ -422,7 +422,7 @@ writer, the interface is small: `transaction(fn)` plus typed queries.
 | Ref | Written by | Notes |
 |---|---|---|
 | `swarm/<run>` | scheduler (`INTEGRATE`) | The run branch. Starts at `base_sha` plus the contract commit. |
-| `swarm-epic/<run>/<slug>` | scheduler (merge queue) | Forks from `swarm/<run>` once the epic's dependencies are integrated; the ref itself is created at the epic's first merge. Not under `swarm/<run>/`: git can't hold a branch and a branch below it. |
+| `swarm-epic/<run>/<slug>` | scheduler (merge queue) | Forks from `swarm/<run>` once the epic's dependencies are integrated; the ref itself is created at the epic's first merge (for a flat plan, the single epic `main`'s branch exists from the start). Not under `swarm/<run>/`: git can't hold a branch and a branch below it. |
 | `swarm-stack/<run>/<NN>-<slug>` | `superswarm stack` | One per integrated epic, at the run-branch commit that merged it, in integration order: the stacked-PR layers. Copied into the user's repository. |
 | `refs/swarm/<run>/j/<job>/<epoch>` | the node holding that lease | A job's result. Write-once, one per epoch. |
 
@@ -437,8 +437,8 @@ decision becomes an `ARCHITECT_DECISION` job. If it is approved, the merge
 queue commits the new file contents on `swarm/<run>` and, as the same
 contents, on every epic still planning or executing (tasks never write
 contracts, so this is exact and needs no merge). Every changed tree is
-checked before any ref moves; a failing check rejects the change. Epics
-already in final review meet the change when they integrate. The task that
+checked before any ref moves; a failing check rejects the change. The run tree is checked with `swarm.verify` and the `Verify` command of every integrated epic. Epics
+already in final review meet the change when they integrate; if the merge conflicts only in contract files, the run branch's version wins. The task that
 asked starts again on top of it. Contracts change rarely and visibly.
 
 ### 8.4 Merge queue (per epic, serialized)
@@ -705,5 +705,5 @@ single broker is the bottleneck.
 | 2 | Claude Code | **Not supported for now.** Superswarm is OpenCode-only. The inherited `claude-code/` tree stays and its tests stay green, so upstream merges stay clean, but it isn't advertised and gets no swarm features. The MCP coordinator and `claude -p` runner are deferred (§15, "Later"). |
 | 3 | Language and build | JavaScript with JSDoc and `// @ts-check`, no build step. |
 | 4 | Name | `superswarm` for the package, OpenCode plugin ids, repository, update target, CLI and panel brand. Internal superagent names (agent, skill namespace, config file, state directories) stay as they are, to keep upstream merges cheap. Superswarm therefore replaces superagent and can't be installed beside it. |
-| 5 | Human gates | The human approves the spec and the epic-level plan once. Each epic's task plan is reviewed by `plan-reviewer` and approved automatically. |
+| 5 | Human gates | The human approves the spec and the epic-level plan once. Each epic's task plan written by its lead is reviewed by `plan-reviewer` and approved automatically; a task plan the human names with `**Plan:**` is checked mechanically at start, not reviewed by `plan-reviewer`. |
 | 6 | Threat model | Nodes are machines the user controls (§10). |
