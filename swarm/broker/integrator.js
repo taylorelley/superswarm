@@ -42,6 +42,7 @@ const firstLine = (/** @type {unknown} */ text) =>
  *   log?: (msg: string) => void,
  *   onRunBranch?: (runId: string) => Promise<void> | void,
  *   onRunDone?: (runId: string) => Promise<void> | void,
+ *   onPublish?: (runId: string) => void,
  * }} o
  */
 export const createIntegrator = ({
@@ -55,6 +56,7 @@ export const createIntegrator = ({
   log = () => {},
   onRunBranch = () => {},
   onRunDone = () => {},
+  onPublish = () => {},
 }) => {
   /** A clean worktree of the exchange repo at `sha`. @param {string} name @param {string} sha */
   const worktreeAt = async (name, sha) => {
@@ -350,16 +352,44 @@ export const createIntegrator = ({
       updates.push({ ref, newSha: sha, oldSha: found.code === 0 ? tip : null });
       epicTips[epic.id] = sha;
     }
-    // Cancelled while the checks ran: move nothing.
+    // Cancelled while the checks ran: move nothing. The status check and the
+    // start of the publish happen in one tick, and a cancel waits for the
+    // publish to be recorded, so the refs and the run never disagree.
     if (!['EXECUTING', 'PAUSED'].includes(getRun(store, run.id)?.status))
       return fail('the run was cancelled before the change was published');
-    if (!(await casRefs(exchange, updates)))
-      return fail(`${run.run_branch} or an epic branch moved`);
-    applyContractResult(store, now(), run.id, { ok: true, runSha, epicTips });
+    const published = await publishing(async () => {
+      onPublish(run.id);
+      if (!(await casRefs(exchange, updates))) {
+        fail(`${run.run_branch} or an epic branch moved`);
+        return false;
+      }
+      applyContractResult(store, now(), run.id, { ok: true, runSha, epicTips });
+      return true;
+    });
+    if (!published) return;
     log(
       `applied a contract change to ${run.run_branch} and ${Object.keys(epicTips).length} epic(s)`,
     );
     await onRunBranch(run.id);
+  };
+
+  /** @type {Promise<unknown> | null} */
+  let publish = null;
+  /**
+   * Run `fn`, which moves refs and records the result, as one section that
+   * `quiesce` waits for.
+   * @template T @param {() => Promise<T>} fn @returns {Promise<T>}
+   */
+  const publishing = (fn) => {
+    // Mark the section before `fn` starts, so even a cancel made from inside
+    // it waits for the whole section.
+    const p = Promise.resolve().then(fn);
+    publish = p;
+    const clear = () => {
+      if (publish === p) publish = null;
+    };
+    p.then(clear, clear);
+    return p;
   };
 
   /** One unit of work; false when there was none. */
@@ -431,5 +461,9 @@ export const createIntegrator = ({
     kick,
     /** Resolves when no merge is in progress. */
     idle: () => loop ?? Promise.resolve(),
+    /** Resolves once no ref update is between moving the refs and recording it. */
+    quiesce: async () => {
+      while (publish) await publish.catch(() => {});
+    },
   };
 };

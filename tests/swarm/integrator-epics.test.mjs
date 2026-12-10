@@ -47,7 +47,14 @@ const epic = (slug, deps, writeGlobs, verify = null) => ({
 /** A run of two epics, `core` then `api`, building on one contract file. */
 const setup = async (
   settings = {},
-  { apiVerify = null, coreVerify = null, options = {}, extra = [], verifySem = null } = {},
+  {
+    apiVerify = null,
+    coreVerify = null,
+    options = {},
+    extra = [],
+    verifySem = null,
+    onPublish = () => {},
+  } = {},
 ) => {
   const repo = await makeRepo();
   const swarmDir = path.join(tmpDir('swarm-epics'), '.swarm');
@@ -97,6 +104,7 @@ const setup = async (
     settings: { ...SETTINGS, ...settings },
     verifySem: verifySem ?? createSemaphore(1),
     setupCacheRoot: tmpDir('swarm-setup'),
+    onPublish: (runId) => onPublish(runId),
   });
   const clone = tmpDir('swarm-clone');
   await git(clone, ['clone', '-q', exchange, '.']);
@@ -366,6 +374,34 @@ test('a run cancelled while its contract change is checked moves no ref', async 
     0,
   );
   assert.notEqual(s.store.get('SELECT * FROM tasks WHERE id = ?', t.id).status, 'READY');
+});
+
+test('a cancel that arrives while a contract change moves the refs waits for it to be recorded', async () => {
+  let cancelled = null;
+  let s;
+  s = await setup(
+    {},
+    {
+      ...ADJUDICATE,
+      // The broker's cancel: wait for any publish in flight, then cancel.
+      onPublish: () => {
+        cancelled = (async () => {
+          await s.integrator.quiesce();
+          return s.scheduler.cancelRun('r1');
+        })();
+      },
+    },
+  );
+  approveChange(s, 'v2\n');
+  await s.integrator.kick();
+  assert.equal(await cancelled, true);
+  const runTip = await s.ref(runBranch('r1'));
+  assert.equal(await gitOut(s.exchange, ['show', `${runTip}:contract.txt`]), 'v2', 'refs moved');
+  const types = s.store
+    .all("SELECT type FROM events WHERE type IN ('CONTRACT_CHANGED', 'CANCELLED') ORDER BY seq")
+    .map((e) => e.type);
+  assert.equal(types[0], 'CONTRACT_CHANGED', 'recorded before the cancel');
+  assert.equal(s.store.get('SELECT status FROM runs').status, 'CANCELLED');
 });
 
 test('a final fix that touches a contract is refused by the broker', async () => {

@@ -41,7 +41,7 @@ export const startHttp = ({ broker, token, onShutdown, version }) => {
       }),
     ],
     ['POST', /^\/api\/runs\/([\w.-]+)\/stack$/, (m) => broker.stack(m[1])],
-    ['POST', /^\/api\/runs\/([\w.-]+)\/cancel$/, (m) => ({ ok: broker.cancel(m[1]) })],
+    ['POST', /^\/api\/runs\/([\w.-]+)\/cancel$/, async (m) => ({ ok: await broker.cancel(m[1]) })],
     ['POST', /^\/api\/runs\/([\w.-]+)\/sync$/, (m) => broker.sync(m[1])],
     ['POST', /^\/api\/retry\/([\w-]+)$/, (m) => broker.retry(m[1])],
     [
