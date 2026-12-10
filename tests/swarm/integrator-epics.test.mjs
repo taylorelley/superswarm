@@ -223,7 +223,7 @@ test('a task that changes a contract fails the merge queue scope check', async (
 });
 
 /** Escalate core's task to the architect and approve `content` as the new contract. */
-const approveChange = (s, content, slug = 'core') => {
+const approveChange = (s, content, slug = 'core', path = 'contract.txt') => {
   const e = s.epicRow(slug);
   const job = s.take((j) => j.kind === 'IMPLEMENT' && j.epicId === e.id);
   s.scheduler.complete('local', job.id, job.epoch, { outcome: 'blocked', report: 'needs v2' });
@@ -237,7 +237,7 @@ const approveChange = (s, content, slug = 'core') => {
     outcome: 'decided',
     decision: {
       decision: 'approve',
-      files: [{ path: 'contract.txt', content }],
+      files: [{ path, content }],
       ruling: 'additive',
     },
   });
@@ -330,27 +330,30 @@ test('a second contract change meets an epic in final review: its integration ke
   assert.equal(await gitOut(s.exchange, ['show', `${runTip}:core/a.txt`]), 'a');
 });
 
-test('a clean epic merge cannot bring back a contract the run branch has replaced', async () => {
-  const s = await setup({}, { ...ADJUDICATE, extra: ['docs', 'ui'] });
-  await s.approve('docs', { 'docs/a.txt': 'd\n' });
-  await s.integrator.kick();
-  s.finalReview('docs');
-  await s.integrator.kick();
-  approveChange(s, 'v2\n', 'ui');
-  await s.integrator.kick();
-  await s.approve('core', { 'core/a.txt': 'a\n' });
-  await s.integrator.kick();
-  assert.equal(s.epicRow('core').status, 'FINAL_REVIEW');
-  // Back to v1: the run branch now matches the merge base, so git alone would take core's v2.
-  approveChange(s, 'v1\n', 'ui');
-  await s.integrator.kick();
-  s.finalReview('core');
-  await s.integrator.kick();
-  assert.equal(s.epicRow('core').status, 'INTEGRATED', s.epicRow('core').final_findings);
-  const runTip = await s.ref(runBranch('r1'));
-  assert.equal(await gitOut(s.exchange, ['show', `${runTip}:contract.txt`]), 'v1');
-  assert.equal(await gitOut(s.exchange, ['show', `${runTip}:core/a.txt`]), 'a');
-});
+for (const name of ['contract.txt', ':x.txt']) {
+  test(`a clean epic merge cannot bring back a contract the run branch has replaced (${name})`, async () => {
+    // A name like :x.txt is pathspec magic to git unless it is read literally.
+    const s = await setup({}, { ...ADJUDICATE, extra: ['docs', 'ui'], contract: name });
+    await s.approve('docs', { 'docs/a.txt': 'd\n' });
+    await s.integrator.kick();
+    s.finalReview('docs');
+    await s.integrator.kick();
+    approveChange(s, 'v2\n', 'ui', name);
+    await s.integrator.kick();
+    await s.approve('core', { 'core/a.txt': 'a\n' });
+    await s.integrator.kick();
+    assert.equal(s.epicRow('core').status, 'FINAL_REVIEW');
+    // Back to v1: the run branch now matches the merge base, so git alone would take core's v2.
+    approveChange(s, 'v1\n', 'ui', name);
+    await s.integrator.kick();
+    s.finalReview('core');
+    await s.integrator.kick();
+    assert.equal(s.epicRow('core').status, 'INTEGRATED', s.epicRow('core').final_findings);
+    const runTip = await s.ref(runBranch('r1'));
+    assert.equal(await gitOut(s.exchange, ['show', `${runTip}:${name}`]), 'v1');
+    assert.equal(await gitOut(s.exchange, ['show', `${runTip}:core/a.txt`]), 'a');
+  });
+}
 
 test('a run cancelled while its contract change is checked moves no ref', async () => {
   let cancel = () => {};

@@ -15,6 +15,9 @@ import { casRef, casRefs, commitFiles, ensureRef } from '../exchange.js';
 import { scopeGuard, runCheckTwice } from '../gate.js';
 import { runSetup } from '../setup.js';
 import { finalFixGlobs, getEpic, getRun, runContracts } from '../records.js';
+
+// Paths are file names, never pathspec magic (a contract may be named `:x.txt`).
+const LITERAL = '--literal-pathspecs';
 import {
   applyMergeResult,
   applyIntegrateResult,
@@ -244,8 +247,8 @@ export const createIntegrator = ({
         if (files.length && files.every((f) => contracts.includes(f))) {
           // The run branch is authoritative for contracts: an epic past
           // EXECUTING missed a later change, so keep the run branch's version.
-          await git(dir, ['checkout', '--ours', '--', ...files]);
-          await git(dir, ['add', '--', ...files]);
+          await git(dir, [LITERAL, 'checkout', '--ours', '--', ...files]);
+          await git(dir, [LITERAL, 'add', '--', ...files]);
           await git(dir, ['commit', '-q', '--no-edit']);
           resolved = true;
         } else {
@@ -260,12 +263,21 @@ export const createIntegrator = ({
         // A clean merge can still bring back an older contract (the epic kept
         // a version the run branch has since replaced): restore the run's.
         const kept = (
-          await git(exchange, ['ls-tree', '-r', '-z', '--name-only', runTip, '--', ...contracts])
+          await git(exchange, [
+            LITERAL,
+            'ls-tree',
+            '-r',
+            '-z',
+            '--name-only',
+            runTip,
+            '--',
+            ...contracts,
+          ])
         ).stdout
           .split('\0')
           .filter(Boolean);
         if (kept.length) {
-          await git(dir, ['checkout', runTip, '--', ...kept]);
+          await git(dir, [LITERAL, 'checkout', runTip, '--', ...kept]);
           const same = await git(dir, ['diff', '--cached', '--quiet'], { allowFail: true });
           if (same.code !== 0) {
             await git(dir, ['commit', '-q', '--amend', '--no-edit']);
