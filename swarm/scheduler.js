@@ -308,6 +308,29 @@ export const createScheduler = ({
     emit(store, at, job.run_id, 'JOB', job.id, 'REQUEUED', { reason, retries });
   };
 
+  /** Add a job's spend to its run. @param {any} job @param {string} nodeId @param {number} at @param {any} usage */
+  const recordUsage = (job, nodeId, at, usage) => {
+    const micros = Math.round((usage.costUsd ?? 0) * 1_000_000);
+    const tokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+    store.run(
+      `INSERT INTO usage (job_id, node_id, model, input_tokens, output_tokens, cost_micros, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      job.id,
+      nodeId,
+      usage.model ?? 'unknown',
+      usage.inputTokens ?? 0,
+      usage.outputTokens ?? 0,
+      micros,
+      at,
+    );
+    store.run(
+      'UPDATE runs SET spent_micros = spent_micros + ?, spent_tokens = spent_tokens + ? WHERE id = ?',
+      micros,
+      tokens,
+      job.run_id,
+    );
+  };
+
   /** @param {string} nodeId @param {string} jobId @param {number} epoch @param {any} result */
   const complete = (nodeId, jobId, epoch, result) =>
     store.tx(() => {
@@ -321,27 +344,7 @@ export const createScheduler = ({
         jobId,
       );
       const usage = result.usage;
-      if (usage) {
-        const micros = Math.round((usage.costUsd ?? 0) * 1_000_000);
-        const tokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
-        store.run(
-          `INSERT INTO usage (job_id, node_id, model, input_tokens, output_tokens, cost_micros, at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          jobId,
-          nodeId,
-          usage.model ?? 'unknown',
-          usage.inputTokens ?? 0,
-          usage.outputTokens ?? 0,
-          micros,
-          at,
-        );
-        store.run(
-          'UPDATE runs SET spent_micros = spent_micros + ?, spent_tokens = spent_tokens + ? WHERE id = ?',
-          micros,
-          tokens,
-          job.run_id,
-        );
-      }
+      if (usage) recordUsage(job, nodeId, at, usage);
       emit(store, at, job.run_id, 'JOB', jobId, 'DONE', { outcome: result.outcome });
       applyResult({ store, at, job: { ...job, status: 'DONE' }, result });
       if (usage) checkBudget(store, at, job.run_id);
@@ -353,11 +356,14 @@ export const createScheduler = ({
     /** @type {string} */ jobId,
     /** @type {number} */ epoch,
     /** @type {string} */ error,
+    /** @type {any} */ usage = undefined,
   ) =>
     store.tx(() => {
       const at = now();
       const job = holdLease(nodeId, jobId, epoch);
+      if (usage) recordUsage(job, nodeId, at, usage);
       infraRetry(job, at, `node reported: ${String(error).split('\n')[0].slice(0, 300)}`);
+      if (usage) checkBudget(store, at, job.run_id);
     });
 
   /** Requeue jobs whose lease expired or whose deadline passed a lease period ago. */

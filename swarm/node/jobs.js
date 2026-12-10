@@ -68,6 +68,14 @@ const addUsage = (usage, turn) => {
   usage.model = turn.model ?? usage.model;
 };
 
+/**
+ * A job that fails after its agent ran still spent money: carry the usage on
+ * the error so the broker can count it against the budget.
+ * @param {unknown} error @param {ReturnType<typeof newUsage>} usage
+ */
+const withUsage = (error, usage) =>
+  Object.assign(error instanceof Error ? error : new Error(String(error)), { usage });
+
 /** @param {AbortSignal | undefined} signal */
 const deadlineHit = (signal) => Boolean(signal?.aborted && signal.reason === 'deadline');
 
@@ -241,7 +249,7 @@ const runWriteJob = async (job, ctx, signal) => {
         usage,
       }));
     }
-    throw error;
+    throw withUsage(error, usage);
   } finally {
     await ctx.workspace.remove(key).catch(() => {});
   }
@@ -295,12 +303,13 @@ const runReviewJob = async (job, ctx, signal) => {
         .trim(),
       signal,
     });
-    if (r.outcome === 'failed')
-      throw new Error('the reviewer session failed (provider or tool error)');
-    const verdict = parseVerdict(r.text);
-    if (verdict === 'unclear') throw new Error('the reviewer ended without a SWARM-VERDICT line');
     const usage = newUsage();
     addUsage(usage, r);
+    if (r.outcome === 'failed')
+      throw withUsage(new Error('the reviewer session failed (provider or tool error)'), usage);
+    const verdict = parseVerdict(r.text);
+    if (verdict === 'unclear')
+      throw withUsage(new Error('the reviewer ended without a SWARM-VERDICT line'), usage);
     return {
       outcome: verdict,
       findings: verdict === 'changes' ? r.text : null,
@@ -464,6 +473,8 @@ const runPlanEpicJob = async (job, ctx, signal) => {
       round += 1;
       reply = await session.ask(job.agent, planRevisePrompt({ findings: review.text }), lead);
     }
+  } catch (error) {
+    throw withUsage(error, session.usage);
   } finally {
     await session.done();
   }
@@ -577,6 +588,8 @@ const runDecisionJob = async (job, ctx, signal) => {
       sessionID: reply.sessionID,
       usage: session.usage,
     };
+  } catch (error) {
+    throw withUsage(error, session.usage);
   } finally {
     await session.done();
   }

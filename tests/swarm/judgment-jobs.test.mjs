@@ -310,3 +310,24 @@ test('a write job passes when the epic verify command passes', async () => {
   const r = await runJob(epicVerifyJob(base, 'true'), ctx(runner, { gateRetries: 0 }));
   assert.equal(r.outcome, 'done');
 });
+
+test('a judgment job that fails after spending carries its usage on the error', async () => {
+  const { base, ctx } = await setup();
+  const never = createFakeRunner(() => decision({ decision: 'accept', ruling: 'fine' }));
+  await assert.rejects(runJob(adjudicateJob(base), ctx(never)), (e) => {
+    assert.match(e.message, /no valid decision/);
+    assert.equal(e.usage.inputTokens, 20, 'both turns are counted');
+    assert.equal(e.usage.outputTokens, 10);
+    assert.ok(Math.abs(e.usage.costUsd - 0.02) < 1e-9);
+    assert.equal(e.usage.model, 'fake/model');
+    return true;
+  });
+  const noVerdict = createFakeRunner((req) =>
+    req.agent === 'pre-plan-reviewer' ? 'Hmm, no verdict.' : plan('src/core/model.js'),
+  );
+  await assert.rejects(runJob(planJob(base), ctx(noVerdict)), (e) => {
+    assert.match(e.message, /SWARM-VERDICT/);
+    assert.equal(e.usage.inputTokens, 20, 'lead and reviewer turns');
+    return true;
+  });
+});

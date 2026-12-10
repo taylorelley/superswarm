@@ -198,3 +198,29 @@ test('status lists runs with their tasks and leased jobs', () => {
   assert.equal(run.tasks[0].status, 'IMPLEMENTING');
   assert.equal(run.leased.length, 1);
 });
+
+test('a failed job still spends: failJob adds its usage and can pause the run', () => {
+  const { scheduler, store } = setup([task(1, ['a.js'])], {});
+  store.run('UPDATE runs SET budget_json = ?', JSON.stringify({ usd: 1, tokens: null }));
+  const [job] = scheduler.lease('local', 1);
+  scheduler.failJob('local', job.id, job.epoch, 'no verdict', {
+    model: 'm',
+    inputTokens: 10,
+    outputTokens: 5,
+    costUsd: 0.4,
+  });
+  let run = store.get('SELECT status, spent_micros, spent_tokens FROM runs');
+  assert.deepEqual({ ...run }, { status: 'EXECUTING', spent_micros: 400000, spent_tokens: 15 });
+  assert.equal(store.get('SELECT COUNT(*) AS c FROM usage').c, 1);
+  const [again] = scheduler.lease('local', 1);
+  scheduler.failJob('local', again.id, again.epoch, 'no verdict', {
+    model: 'm',
+    inputTokens: 1,
+    outputTokens: 1,
+    costUsd: 0.7,
+  });
+  run = store.get('SELECT status, reason, spent_micros FROM runs');
+  assert.equal(run.status, 'PAUSED');
+  assert.match(run.reason, /budget/);
+  assert.equal(run.spent_micros, 1100000);
+});

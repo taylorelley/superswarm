@@ -18,9 +18,9 @@ export const createLocalClient = ({ scheduler, onChange = () => {} }) => ({
     scheduler.complete(nodeId, jobId, epoch, result);
     onChange();
   },
-  /** @param {string} nodeId @param {string} jobId @param {number} epoch @param {string} error */
-  fail: async (nodeId, jobId, epoch, error) => {
-    scheduler.failJob(nodeId, jobId, epoch, error);
+  /** @param {string} nodeId @param {string} jobId @param {number} epoch @param {string} error @param {any} [usage] */
+  fail: async (nodeId, jobId, epoch, error, usage) => {
+    scheduler.failJob(nodeId, jobId, epoch, error, usage);
     onChange();
   },
 });
