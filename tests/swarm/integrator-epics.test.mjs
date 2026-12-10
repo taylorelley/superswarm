@@ -340,3 +340,19 @@ test('a final fix that touches a contract is refused by the broker', async () =>
   const runTip = await s.ref(runBranch('r1'));
   assert.equal(await gitOut(s.exchange, ['show', `${runTip}:contract.txt`]), 'v1');
 });
+
+test('a contract change is checked with the Verify of every integrated epic', async () => {
+  const s = await setup({}, { coreVerify: 'grep -q v1 contract.txt', ...ADJUDICATE });
+  await s.approve('core', { 'core/a.txt': 'a\n' });
+  await s.integrator.kick();
+  s.finalReview('core');
+  await s.integrator.kick();
+  assert.equal(s.epicRow('core').status, 'INTEGRATED');
+  const runTip = await s.ref(runBranch('r1'));
+  const t = approveChange(s, 'v2\n', 'api');
+  await s.integrator.kick();
+  assert.equal(await s.ref(runBranch('r1')), runTip, 'run branch unchanged');
+  const row = s.store.get('SELECT * FROM tasks WHERE id = ?', t.id);
+  assert.equal(row.status, 'ESCALATED');
+  assert.match(row.reason, /run branch fails its checks with the change/);
+});

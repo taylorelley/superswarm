@@ -300,7 +300,17 @@ export const createIntegrator = ({
       files: pending.files,
       message,
     });
-    const runCheck = await check(await worktreeAt(`run-${run.id}`, runSha), [settings.verify]);
+    // The run tree carries every integrated epic: each one's Verify must still hold.
+    const integrated = store
+      .all(
+        "SELECT verify_cmd FROM epics WHERE run_id = ? AND status = 'INTEGRATED' ORDER BY slug",
+        run.id,
+      )
+      .map((e) => e.verify_cmd);
+    const runCheck = await check(await worktreeAt(`run-${run.id}`, runSha), [
+      settings.verify,
+      ...integrated,
+    ]);
     if (!runCheck.ok)
       return fail(`the run branch fails its checks with the change:\n${runCheck.output}`);
     /** @type {{ ref: string, newSha: string, oldSha: string | null }[]} */
