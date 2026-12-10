@@ -654,8 +654,8 @@ Edit `tests/swarm/store.test.mjs`:
 2. Replace:
 
    ```js
-       assert.ok(epicColumns.includes(c), `missing epics.${c}`);
-     }
+     const e1 = store.get("SELECT run_sha, integrated_at FROM epics WHERE id = 'e1'");
+     assert.deepEqual({ ...e1 }, { run_sha: 'fed', integrated_at: 7 }, 'backfilled from the event');
      store.close();
      const again = openStore(file);
      assert.equal(again.get("SELECT value FROM meta WHERE key = 'schema_version'").value, '2');
@@ -666,8 +666,8 @@ Edit `tests/swarm/store.test.mjs`:
    with:
 
    ```js
-       assert.ok(epicColumns.includes(c), `missing epics.${c}`);
-     }
+     const e1 = store.get("SELECT run_sha, integrated_at FROM epics WHERE id = 'e1'");
+     assert.deepEqual({ ...e1 }, { run_sha: 'fed', integrated_at: 7 }, 'backfilled from the event');
      const nodeColumns = store.all('PRAGMA table_info(nodes)').map((c) => c.name);
      assert.ok(nodeColumns.includes('joined_at'));
      assert.deepEqual(store.all('SELECT * FROM invites'), []);
@@ -710,7 +710,7 @@ Edit `swarm/schema.js`:
 2. Replace:
 
    ```js
-       "ALTER TABLE runs ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}'",
+        WHERE status = 'INTEGRATED' AND run_sha IS NULL`,
      ],
    });
    ```
@@ -718,7 +718,7 @@ Edit `swarm/schema.js`:
    with:
 
    ```js
-       "ALTER TABLE runs ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}'",
+        WHERE status = 'INTEGRATED' AND run_sha IS NULL`,
      ],
      3: [
        // Remote nodes: when each joined (nodes.credential_hash is in version 1),
@@ -4073,12 +4073,7 @@ export const main = async (argv) => {
       }
     }
     case 'rulings': {
-      const status = await callBroker(await broker(), 'GET', '/api/status');
-      const r =
-        run === 'latest'
-          ? status.runs[0]
-          : status.runs.find((/** @type {any} */ x) => x.id === run);
-      if (!r) throw new Error(`no run ${run}`);
+      const r = await callBroker(await broker(), 'GET', `/api/runs/${encodeURIComponent(run)}`);
       console.log(flags.json ? JSON.stringify(r.rulings, null, 2) : renderRulings(r));
       return 0;
     }
@@ -4111,9 +4106,11 @@ export const main = async (argv) => {
       console.log(
         command === 'sync'
           ? `branch ${r.branch} updated in your repository`
-          : r.ok
-            ? `${command}d`
-            : `nothing to ${command}`,
+          : r.ok === 'raised'
+            ? 'budget raised (the run was already running)'
+            : r.ok
+              ? `${command}d`
+              : `nothing to ${command}`,
       );
       return 0;
     }
