@@ -21,7 +21,8 @@ in-process) and git smart-HTTP under `/git/`, by running `git http-backend`
 against the exchange repo. Fetches go to `/git/exchange.git`; a push goes to
 `/git/push/<job>/<epoch>/exchange.git`, which the broker checks against the
 lease before git runs, and a `pre-receive` hook limits it to that job's
-result ref. Trust: a self-signed certificate whose fingerprint travels in
+upload ref. A node never writes a result ref: the broker creates it when it
+accepts the result, inside the transaction that checks the lease. Trust: a self-signed certificate whose fingerprint travels in
 the join token and is pinned by the node; join tokens signed with a broker
 secret, with uses counted in the database; per-node credentials stored as
 hashes; a protocol version on every request. The remote node is the phase 1
@@ -45,7 +46,7 @@ certificate.
 - Join token: `base64url(JSON { v: 1, id, url, fp, exp }) + "." + base64url(HMAC-SHA256(secret, first part))`. `fp` is the certificate's SHA-256 fingerprint in Node's `AA:BB:…` form. Uses are counted by the broker in `invites`, not trusted from the token.
 - Node credential: 32 random bytes, base64url, sent as `Authorization: Bearer <nodeId>.<credential>`; the broker keeps only its SHA-256 hex digest in `nodes.credential_hash` (a column phase 1 reserved). Revoking clears it.
 - Wire protocol version 1, in the `x-superswarm-protocol` header of every node request except `GET /node/v1/hello`. A mismatch gets `426` with the command that runs the broker's version.
-- Git paths: `/git/exchange.git/{info/refs?service=git-upload-pack, git-upload-pack}` only; `/git/push/<job>/<epoch>/exchange.git/{info/refs?service=git-receive-pack, git-receive-pack}` only. Anything else is 404. A job's result ref is phase 1's `refs/swarm/<run>/j/<job>/<epoch>`.
+- Git paths: `/git/exchange.git/{info/refs?service=git-upload-pack, git-upload-pack}` only; `/git/push/<job>/<epoch>/exchange.git/{info/refs?service=git-receive-pack, git-receive-pack}` only. Anything else is 404. A job's result ref is phase 1's `refs/swarm/<run>/j/<job>/<epoch>`; a remote node pushes to the job's upload ref, `refs/swarm/<run>/in/<job>/<epoch>`, which is scratch.
 - `/swarm` never makes a join token (its output enters the agent session); the human runs `superswarm invite` in a terminal.
 - Phase 3 scope: no `--daemon` service units, no hardware-specific model routing, no pre-warmed worktrees (all phase 4). OpenCode only.
 
@@ -486,6 +487,7 @@ git commit -m "feat(swarm): make and reuse the broker's self-signed certificate"
     - `authenticateNode(authorizationHeader) → node row | null`: only `Bearer node_<hex>.<credential>` of a node that is not revoked, compared in constant time.
     - `revokeNode(idOrName) → { revoked: string[], requeued: number }`: marks remote nodes `REVOKED`, clears their credential hash, and sends each job they hold back to the queue through `infraRetry` (reason `node <name> was revoked`). Never touches the local node.
     - `listNodes() → node[]`: local node first, then by name, each with `leased` (jobs it holds) and parsed `versions`; a remote node not seen for a lease period is reported `OFFLINE`.
+  - `complete(nodeId, jobId, epoch, result, publish?)`: `publish(job)`, when given, runs inside the transaction once the lease is confirmed and before anything is recorded; if it throws, nothing is recorded. Task 5 uses it to create the result ref.
   - `lease` records the node as seen before it checks capacity, so an idle node that keeps polling stays `ONLINE`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -811,15 +813,53 @@ Edit `swarm/scheduler.js`:
 3. Replace:
 
    ```js
-       });
+     };
 
-     const pauseRun = (/** @type {string} */ runId) =>
+     /** @param {string} nodeId @param {string} jobId @param {number} epoch @param {any} result */
+     const complete = (nodeId, jobId, epoch, result) =>
        store.tx(() => {
+         const at = now();
+         const job = holdLease(nodeId, jobId, epoch);
+         store.run(
+           "UPDATE jobs SET status = 'DONE', output_json = ?, result_ref = ?, updated_at = ? WHERE id = ?",
    ```
 
    with:
 
    ```js
+     };
+
+     /**
+      * Accept a job's result. `publish`, if given, runs inside the transaction
+      * once the lease is confirmed and before anything is recorded: the remote
+      * server creates the job's result ref there, so the ref exists only for a
+      * result accepted under its lease. It must be synchronous; if it throws,
+      * nothing is recorded.
+      * @param {string} nodeId @param {string} jobId @param {number} epoch @param {any} result
+      * @param {(job: any) => void} [publish]
+      */
+     const complete = (nodeId, jobId, epoch, result, publish) =>
+       store.tx(() => {
+         const at = now();
+         const job = holdLease(nodeId, jobId, epoch);
+         publish?.(job);
+         store.run(
+           "UPDATE jobs SET status = 'DONE', output_json = ?, result_ref = ?, updated_at = ? WHERE id = ?",
+   ```
+
+4. Replace:
+
+   ```js
+         return id;
+       });
+
+     const pauseRun = (/** @type {string} */ runId) =>
+   ```
+
+   with:
+
+   ```js
+         return id;
        });
 
      /**
@@ -967,10 +1007,9 @@ Edit `swarm/scheduler.js`:
      };
 
      const pauseRun = (/** @type {string} */ runId) =>
-       store.tx(() => {
    ```
 
-4. Replace:
+5. Replace:
 
    ```js
        recoverAfterRestart,
@@ -1018,6 +1057,7 @@ git commit -m "feat(swarm): enroll, authenticate and revoke remote nodes"
 - Consumes: `git http-backend` (part of git).
 - Produces, used by Task 5:
   - `parseGitPath(pathname, searchParams) → { push: false, suffix } | { push: true, jobId, epoch, suffix } | null`, exactly the paths in the Global Constraints.
+  - `uploadRef(runId, jobId, epoch) → 'refs/swarm/<run>/in/<job>/<epoch>'`: where a remote node pushes a job's commits.
   - `ensureGitHooks(swarmDir) → hooksDir`: writes `.swarm/hooks/pre-receive` (mode 0755). The hook refuses any ref update whose ref is not `$SWARM_ALLOWED_REF`, every delete, and everything when that variable is unset.
   - `serveGit({ req, res, swarmDir, hooksDir, suffix, push, nodeId, allowedRef }) → Promise<exitCode>`: runs `git http-backend` as CGI with `GIT_PROJECT_ROOT=swarmDir`, `PATH_INFO=/exchange.git<suffix>`, `REMOTE_USER=nodeId`, `SWARM_ALLOWED_REF`, and, through `GIT_CONFIG_COUNT`, `http.uploadpack`/`http.receivepack` set for the one direction the path allows, `core.hooksPath=hooksDir`, `receive.fsckObjects` and `receive.denyDeletes`. It passes `Content-Encoding` and `Git-Protocol` through, and turns the CGI header block into the HTTP response. The hook path is set only for these pushes, so the local node's file:// pushes are unaffected.
 
@@ -1128,15 +1168,21 @@ Create `swarm/remote/git-http.js`:
  *
  * The caller has authenticated the node and, for a push, checked that the
  * node holds that job's lease at that epoch. The backend then runs with
- * `SWARM_ALLOWED_REF` set to the job's result ref, and a pre-receive hook
+ * `SWARM_ALLOWED_REF` set to the job's upload ref, and a pre-receive hook
  * refuses every other ref update, deletes included.
+ *
+ * A node never writes a job's result ref. Its push lands in the job's
+ * upload ref (`uploadRef`), scratch space nothing else reads; the broker
+ * creates the result ref itself when it accepts the result, in the same
+ * transaction that checks the lease. A push that arrives after its lease
+ * was lost can only change its own upload ref.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
 const PRE_RECEIVE = `#!/bin/sh
-# superswarm: a remote node may update only the result ref of a job it holds.
+# superswarm: a remote node may update only the upload ref of a job it holds.
 status=0
 while read -r old new ref; do
   case "$new" in
@@ -1150,6 +1196,13 @@ while read -r old new ref; do
 done
 exit $status
 `;
+
+/**
+ * Where a remote node pushes a job's commits: scratch, read only by the
+ * broker when that job's result is accepted.
+ * @param {string} runId @param {string} jobId @param {number} epoch
+ */
+export const uploadRef = (runId, jobId, epoch) => `refs/swarm/${runId}/in/${jobId}/${epoch}`;
 
 /** Write the hook the backend uses. @param {string} swarmDir */
 export const ensureGitHooks = (swarmDir) => {
@@ -1315,13 +1368,13 @@ git commit -m "feat(swarm): serve the exchange repo over git smart-HTTP with a r
     - `GET /node/v1/hello` → `{ protocol, version }`, no credential.
     - `POST /node/v1/join` `{ token, name, maxAgentJobs, maxVerify, versions, replace }` → `{ nodeId, credential, replaced, protocol, version }`.
     - `POST /node/v1/register` → `{ nodeId, name, settings: jobSettings() }`; `lease` `{ capacity }` → `{ jobs }` (capped at the node's registered `maxAgentJobs`); `heartbeat` `{ leases }`; `complete` `{ jobId, epoch, result }`; `fail` `{ jobId, epoch, error, usage }`. All need the node credential (else 401) and the protocol header (else 426, before the body is read).
-    - `complete` checks a non-null `result.ref` is the job's own ref and already holds `result.headSha` in the exchange repo (else 400); a stale lease is 409. Reported usage goes through `cleanUsage` on both `complete` and `fail`.
-    - `/git/…`: node credential (else 401 with `WWW-Authenticate`), then `parseGitPath` (else 404); a push needs the lease at that epoch (else 409, logged as `refused a push from node <name> for job <id> epoch <n>: …`) and runs with that job's ref as `SWARM_ALLOWED_REF`. When git has finished, the lease is checked again: if the node lost it while the push was arriving (expiry, revoke), and no accepted result names the ref, the ref is deleted and `dropped the push from node <name> for job <id> epoch <n>: …` is logged. A job ref in the exchange repo therefore always comes from a push that finished under its lease. `onPushed(jobId, epoch)`, an optional setting, runs just before that check; tests use it to lose a lease mid-push.
+    - `complete` checks a non-null `result.ref` is the job's own result ref and that the job's upload ref holds `result.headSha` (else 400); a stale lease is 409. The broker then creates the result ref itself, with `git update-ref <ref> <headSha> ''` (create, never move), as the `publish` step of `scheduler.complete`: inside the transaction, after the lease is confirmed and before the result is recorded. If the ref cannot be created (it exists), the answer is 409 and nothing is recorded. So a result ref exists only for a result accepted under its lease. Afterwards the job's upload refs, every epoch, are deleted. Reported usage goes through `cleanUsage` on both `complete` and `fail`.
+    - `/git/…`: node credential (else 401 with `WWW-Authenticate`), then `parseGitPath` (else 404); a push needs the lease at that epoch (else 409, logged as `refused a push from node <name> for job <id> epoch <n>: …`) and runs with that job's upload ref as `SWARM_ALLOWED_REF`. A push that arrives after its lease was lost (it passed the check at its start) can change only its own upload ref, which nothing reads.
   - `cleanUsage(usage) → { costUsd, inputTokens, outputTokens, model } | undefined`: non-numbers and negatives become 0, tokens are rounded.
   - `fetchPeerCert(url) → { cert, fingerprint }`: the certificate a broker presents, unverified, for a joining node to compare with its token.
   - `createRemoteClient({ url, cert, fingerprint, nodeId?, credential?, timeoutMs? })` with `hello`, `join`, `register` (keeps the sent `settings`, read with `settings()`), `lease`, `heartbeat`, `complete`, `fail` — the local client's shape. It trusts only `cert` and checks the fingerprint in `checkServerIdentity`. An IPv6 URL (`https://[::1]:…`) connects to the bare address, and an IP address gets no SNI name. Broker errors are `BrokerError` with `status`, and `retryable` for a 5xx. Network errors, and a reply cut off after its headers, read `cannot reach <url>: …` or `closed the connection mid-answer` and are `retryable`, so a caller never waits on a request that cannot settle.
   - `endpoint(url) → { host, port, servername }`, exported for its test.
-  - `tests/swarm/helpers/remote-broker.mjs`: `remoteBroker(t, { onPushed? })` (a real exchange repo, a run `r1` of two tasks writing `a.js` and `b.js`, the server on 127.0.0.1, `invite()`, `enroll(name)`, `closeRemote()`), `task`, `JOB_SETTINGS`.
+  - `tests/swarm/helpers/remote-broker.mjs`: `remoteBroker(t)` (a real exchange repo, a run `r1` of two tasks writing `a.js` and `b.js`, the server on 127.0.0.1, `invite()`, `enroll(name)`, `closeRemote()`), `task`, `JOB_SETTINGS`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1371,7 +1424,7 @@ export const JOB_SETTINGS = {
   pollMs: 100,
 };
 
-export const remoteBroker = async (t, { onPushed } = {}) => {
+export const remoteBroker = async (t) => {
   const repo = await makeRepo();
   const baseSha = await gitOut(repo, ['rev-parse', 'HEAD']);
   const swarmDir = path.join(repo, '.swarm');
@@ -1411,7 +1464,6 @@ export const remoteBroker = async (t, { onPushed } = {}) => {
     jobSettings: () => JOB_SETTINGS,
     log: (m) => logs.push(m),
     now: () => clock.t,
-    onPushed: (jobId, epoch) => onPushed?.({ scheduler, jobId, epoch }),
   });
   let closed = false;
   const closeRemote = async () => {
@@ -1492,6 +1544,7 @@ import https from 'node:https';
 import path from 'node:path';
 import { git, gitOut } from '../../swarm/git.js';
 import { jobRef } from '../../swarm/exchange.js';
+import { uploadRef } from '../../swarm/remote/git-http.js';
 import { ensureCert } from '../../swarm/remote/tls.js';
 import { cleanUsage } from '../../swarm/remote/server.js';
 import {
@@ -1608,7 +1661,7 @@ test('a node speaking another protocol is told how to upgrade', async (t) => {
   assert.match(res.body.error, /npx github:taylorelley\/superswarm#v9\.9\.9 node/);
 });
 
-test('git over HTTPS: partial clone, only the held job ref, stale epochs refused, revoked nodes shut out', async (t) => {
+test('git over HTTPS: partial clone, only the held job upload ref, stale epochs refused, revoked nodes shut out', async (t) => {
   const b = await remoteBroker(t);
   const n = b.enroll('n1');
   await n.client.register({ maxAgentJobs: 2, maxVerify: 1, versions: {} });
@@ -1623,10 +1676,11 @@ test('git over HTTPS: partial clone, only the held job ref, stale epochs refused
   const head = await commitAll(clone, 'task 1');
   const pushUrl = (id, epoch) => `${b.url}/git/push/${id}/${epoch}/exchange.git`;
   const ref = jobRef('r1', job.id, job.epoch);
+  const upload = uploadRef('r1', job.id, job.epoch);
   const push = (env, url, spec) => git(clone, ['push', url, spec], { env, allowFail: true });
 
   assert.notEqual(
-    (await push(n.gitEnv, `${b.url}/git/exchange.git`, `HEAD:${ref}`)).code,
+    (await push(n.gitEnv, `${b.url}/git/exchange.git`, `HEAD:${upload}`)).code,
     0,
     'the fetch URL takes no pushes',
   );
@@ -1635,14 +1689,20 @@ test('git over HTTPS: partial clone, only the held job ref, stale epochs refused
   assert.match(other.stderr, /refusing to update refs\/heads\/swarm\/r1/);
   assert.equal(await gitOut(b.exchange, ['rev-parse', 'refs/heads/swarm/r1']), b.baseSha);
 
-  assert.equal((await push(n.gitEnv, pushUrl(job.id, job.epoch), `HEAD:${ref}`)).code, 0);
-  assert.equal(await gitOut(b.exchange, ['rev-parse', ref]), head);
+  // The node never writes the result ref itself.
+  const direct = await push(n.gitEnv, pushUrl(job.id, job.epoch), `HEAD:${ref}`);
+  assert.notEqual(direct.code, 0);
+  assert.match(direct.stderr, /may update only refs\/swarm\/r1\/in\//);
+  assert.equal((await push(n.gitEnv, pushUrl(job.id, job.epoch), `HEAD:${upload}`)).code, 0);
+  assert.equal(await gitOut(b.exchange, ['rev-parse', upload]), head);
   assert.notEqual(
-    (await push(n.gitEnv, pushUrl(job.id, job.epoch), `:${ref}`)).code,
+    (await push(n.gitEnv, pushUrl(job.id, job.epoch), `:${upload}`)).code,
     0,
     'no deletes',
   );
-  assert.equal(await gitOut(b.exchange, ['rev-parse', ref]), head);
+  assert.equal(await gitOut(b.exchange, ['rev-parse', upload]), head);
+  const missing = await git(b.exchange, ['rev-parse', '-q', '--verify', ref], { allowFail: true });
+  assert.notEqual(missing.code, 0, 'no result ref before the result is accepted');
   await n.client.complete(n.nodeId, job.id, job.epoch, {
     ref,
     headSha: head,
@@ -1651,12 +1711,15 @@ test('git over HTTPS: partial clone, only the held job ref, stale epochs refused
   });
   assert.equal(b.store.get('SELECT status FROM jobs WHERE id = ?', job.id).status, 'DONE');
   assert.equal(b.results.at(-1).usage.costUsd, 0);
+  assert.equal(await gitOut(b.exchange, ['rev-parse', ref]), head, 'made on acceptance');
+  const gone = await git(b.exchange, ['rev-parse', '-q', '--verify', upload], { allowFail: true });
+  assert.notEqual(gone.code, 0, 'the upload ref is dropped');
 
   // The lease is lost (here: expired and reaped): a push for that epoch is refused before git runs.
   const [second] = await n.client.lease(n.nodeId, 1);
   b.clock.t += 200_000;
   b.scheduler.reap();
-  const secondRef = jobRef('r1', second.id, second.epoch);
+  const secondRef = uploadRef('r1', second.id, second.epoch);
   assert.notEqual(
     (await push(n.gitEnv, pushUrl(second.id, second.epoch), `HEAD:${secondRef}`)).code,
     0,
@@ -1670,7 +1733,7 @@ test('git over HTTPS: partial clone, only the held job ref, stale epochs refused
   // Another node cannot push under this node's lease.
   const m = b.enroll('n2');
   const [third] = await n.client.lease(n.nodeId, 1);
-  const thirdRef = jobRef('r1', third.id, third.epoch);
+  const thirdRef = uploadRef('r1', third.id, third.epoch);
   assert.notEqual(
     (await push(m.gitEnv, pushUrl(third.id, third.epoch), `HEAD:${thirdRef}`)).code,
     0,
@@ -1726,15 +1789,8 @@ test('a reply cut off mid-body is a retryable error, not a hang', async (t) => {
   );
 });
 
-test('a push that loses its lease while git receives it leaves no ref behind', async (t) => {
-  let revokeDuringPush = false;
-  const b = await remoteBroker(t, {
-    // The push passed the lease check at its start; the node is revoked
-    // before the broker looks again.
-    onPushed: ({ scheduler }) => {
-      if (revokeDuringPush) scheduler.revokeNode('n1');
-    },
-  });
+test('a result ref is made only for a result accepted under its lease, and never moved', async (t) => {
+  const b = await remoteBroker(t);
   const n = b.enroll('n1');
   await n.client.register({ maxAgentJobs: 2, maxVerify: 1, versions: {} });
   const [job] = await n.client.lease(n.nodeId, 1);
@@ -1744,22 +1800,53 @@ test('a push that loses its lease while git receives it leaves no ref behind', a
     env: n.gitEnv,
   });
   writeFile(clone, 'a.js', 'one\n');
-  await commitAll(clone, 'task 1');
-  const ref = jobRef('r1', job.id, job.epoch);
-  const url = `${b.url}/git/push/${job.id}/${job.epoch}/exchange.git`;
+  const head = await commitAll(clone, 'task 1');
+  const pushTo = (j) =>
+    git(
+      clone,
+      [
+        'push',
+        `${b.url}/git/push/${j.id}/${j.epoch}/exchange.git`,
+        `HEAD:${uploadRef('r1', j.id, j.epoch)}`,
+      ],
+      { env: n.gitEnv },
+    );
+  const has = async (ref) =>
+    (await git(b.exchange, ['rev-parse', '-q', '--verify', ref], { allowFail: true })).code === 0;
+  const done = (j) =>
+    n.client.complete(n.nodeId, j.id, j.epoch, {
+      ref: jobRef('r1', j.id, j.epoch),
+      headSha: head,
+      outcome: 'done',
+    });
 
-  // Held throughout: the ref stays.
-  await git(clone, ['push', url, `HEAD:${ref}`], { env: n.gitEnv });
-  assert.ok(await gitOut(b.exchange, ['rev-parse', ref]));
+  // The push lands, then the lease is lost before the result arrives: the
+  // upload is left as scratch, and no result ref is made.
+  await pushTo(job);
+  b.clock.t += 200_000;
+  b.scheduler.reap();
+  await assert.rejects(done(job), (e) => e.status === 409);
+  assert.equal(await has(jobRef('r1', job.id, job.epoch)), false);
 
-  // Lost mid-push: the ref the push made is deleted.
-  writeFile(clone, 'a.js', 'two\n');
-  await commitAll(clone, 'task 1 again');
-  revokeDuringPush = true;
-  await git(clone, ['push', '-f', url, `HEAD:${ref}`], { env: n.gitEnv, allowFail: true });
-  const left = await git(b.exchange, ['rev-parse', '-q', '--verify', ref], { allowFail: true });
-  assert.notEqual(left.code, 0, 'no ref left from a push whose lease was lost');
-  assert.ok(b.logs.some((m) => /dropped the push from node n1/.test(m)));
+  // Leased again: a result ref that already exists is never moved, and the
+  // result is not recorded.
+  const [again] = await n.client.lease(n.nodeId, 1);
+  assert.equal(again.id, job.id);
+  await pushTo(again);
+  const ref = jobRef('r1', again.id, again.epoch);
+  await git(b.exchange, ['update-ref', ref, b.baseSha]);
+  await assert.rejects(done(again), (e) => e.status === 409 && /could not create/.test(e.message));
+  assert.equal(await gitOut(b.exchange, ['rev-parse', ref]), b.baseSha);
+  assert.equal(b.store.get('SELECT status FROM jobs WHERE id = ?', job.id).status, 'LEASED');
+
+  // Once the way is clear, the result is accepted and the ref made with it;
+  // every upload ref of the job is dropped.
+  await git(b.exchange, ['update-ref', '-d', ref]);
+  await done(again);
+  assert.equal(await gitOut(b.exchange, ['rev-parse', ref]), head);
+  assert.equal(b.store.get('SELECT status FROM jobs WHERE id = ?', job.id).status, 'DONE');
+  assert.equal(await has(uploadRef('r1', job.id, job.epoch)), false);
+  assert.equal(await has(uploadRef('r1', again.id, again.epoch)), false);
 });
 ```
 
@@ -1782,11 +1869,12 @@ Create `swarm/remote/server.js`:
  * but `hello` needs the node to speak this broker's protocol version.
  */
 import https from 'node:https';
+import { execFileSync } from 'node:child_process';
 import { git } from '../git.js';
 import { jobRef } from '../exchange.js';
 import { verifyToken } from './tokens.js';
 import { PROTOCOL, PROTOCOL_HEADER, upgradeCommand } from './protocol.js';
-import { parseGitPath, serveGit, ensureGitHooks } from './git-http.js';
+import { parseGitPath, serveGit, ensureGitHooks, uploadRef } from './git-http.js';
 
 const MAX_BODY = 16 * 1024 * 1024;
 
@@ -1825,7 +1913,6 @@ const httpError = (status, message) => Object.assign(new Error(message), { statu
  *   onChange?: () => void,
  *   log?: (msg: string) => void,
  *   now?: () => number,
- *   onPushed?: (jobId: string, epoch: number) => void,
  * }} o
  * @returns {Promise<{ server: https.Server, port: number, close: () => Promise<void> }>}
  */
@@ -1844,9 +1931,6 @@ export const startRemoteServer = ({
   onChange = () => {},
   log = () => {},
   now = Date.now,
-  // Called when a push's git process has exited, before its lease is checked
-  // again; tests use it to lose the lease mid-push.
-  onPushed = () => {},
 }) => {
   const hooksDir = ensureGitHooks(swarmDir);
 
@@ -1878,48 +1962,53 @@ export const startRemoteServer = ({
     );
 
   /**
-   * After a push, keep its ref only if the node still holds the lease, or the
-   * job's accepted result names that ref. A push that passed the check at its
-   * start can lose its lease (expiry, revoke) while git is still receiving
-   * it; the ref it then created is deleted, so a job ref in the exchange repo
-   * always comes from a push that finished under its lease.
-   * @param {any} node @param {string} jobId @param {number} epoch @param {string} ref
-   */
-  const fencePush = async (node, jobId, epoch, ref) => {
-    if (leaseHeld(node, jobId, epoch)) return;
-    if (
-      store.get(
-        "SELECT 1 FROM jobs WHERE id = ? AND status = 'DONE' AND result_ref = ?",
-        jobId,
-        ref,
-      )
-    )
-      return;
-    const found = await git(exchange, ['rev-parse', '-q', '--verify', ref], { allowFail: true });
-    if (found.code !== 0) return;
-    await git(exchange, ['update-ref', '-d', ref, found.stdout.trim()], { allowFail: true });
-    log(
-      `dropped the push from node ${node.name} for job ${jobId} epoch ${epoch}: it lost the lease while the push arrived`,
-    );
-  };
-
-  /**
-   * A remote result may name only its own job's ref, and that ref must
-   * already hold the commit it reports.
+   * A remote result may name only its own job's ref, and the node must have
+   * pushed the commit it reports to that job's upload ref. Returns the step
+   * that creates the result ref, for `scheduler.complete` to run inside the
+   * transaction that checks the lease: the ref then exists only for a result
+   * accepted under its lease, and is never moved once made.
    * @param {any} node @param {string} jobId @param {number} epoch @param {any} result
+   * @returns {Promise<((job: any) => void) | undefined>}
    */
-  const checkResultRef = async (node, jobId, epoch, result) => {
+  const resultPublisher = async (node, jobId, epoch, result) => {
     if (!result || typeof result !== 'object') throw httpError(400, 'result must be an object');
-    if (result.ref === null || result.ref === undefined) return;
+    if (result.ref === null || result.ref === undefined) return undefined;
     const job = leaseHeld(node, jobId, epoch);
-    if (!job) return; // complete() answers 409 for a stale lease
+    if (!job) return undefined; // complete() answers 409 for a stale lease
     const want = jobRef(job.run_id, jobId, epoch);
     if (result.ref !== want) throw httpError(400, `result ref must be ${want}`);
-    const r = await git(exchange, ['rev-parse', '--verify', '-q', `${want}^{commit}`], {
+    const upload = uploadRef(job.run_id, jobId, epoch);
+    const r = await git(exchange, ['rev-parse', '--verify', '-q', `${upload}^{commit}`], {
       allowFail: true,
     });
     if (r.code !== 0 || r.stdout.trim() !== result.headSha)
       throw httpError(400, `the commit for ${want} was not pushed`);
+    return () => {
+      // Synchronous, inside the scheduler's transaction. An empty old value
+      // makes git create the ref or fail: it is never moved.
+      try {
+        execFileSync('git', ['update-ref', want, result.headSha, ''], {
+          cwd: exchange,
+          stdio: ['ignore', 'ignore', 'pipe'],
+        });
+      } catch (error) {
+        throw httpError(
+          409,
+          `could not create ${want}: ${String(/** @type {any} */ (error).stderr ?? error).trim()}`,
+        );
+      }
+    };
+  };
+
+  /** Drop a job's upload refs once its result is in: they are scratch. @param {string} runId @param {string} jobId */
+  const dropUploads = async (runId, jobId) => {
+    const refs = await git(
+      exchange,
+      ['for-each-ref', '--format=%(refname)', `refs/swarm/${runId}/in/${jobId}/`],
+      { allowFail: true },
+    );
+    for (const ref of refs.stdout.split('\n').filter(Boolean))
+      await git(exchange, ['update-ref', '-d', ref], { allowFail: true });
   };
 
   /** @type {Record<string, (node: any, body: any) => Promise<unknown> | unknown>} */
@@ -1944,10 +2033,13 @@ export const startRemoteServer = ({
     heartbeat: (node, body) =>
       scheduler.heartbeat(node.id, Array.isArray(body.leases) ? body.leases : []),
     complete: async (node, body) => {
-      await checkResultRef(node, String(body.jobId), Number(body.epoch), body.result);
+      const jobId = String(body.jobId);
+      const publish = await resultPublisher(node, jobId, Number(body.epoch), body.result);
       const result = { ...body.result, usage: cleanUsage(body.result.usage) };
-      scheduler.complete(node.id, String(body.jobId), Number(body.epoch), result);
+      scheduler.complete(node.id, jobId, Number(body.epoch), result, publish);
       onChange();
+      const runId = store.get('SELECT run_id FROM jobs WHERE id = ?', jobId)?.run_id;
+      if (runId) await dropUploads(runId, jobId);
       return { ok: true };
     },
     fail: (node, body) => {
@@ -1994,7 +2086,7 @@ export const startRemoteServer = ({
             res.writeHead(409, { 'content-type': 'text/plain' });
             return res.end(`superswarm: the lease on ${what.jobId} epoch ${what.epoch} is gone\n`);
           }
-          allowedRef = jobRef(job.run_id, what.jobId, what.epoch);
+          allowedRef = uploadRef(job.run_id, what.jobId, what.epoch);
         }
         await serveGit({
           req,
@@ -2006,10 +2098,6 @@ export const startRemoteServer = ({
           nodeId: node.id,
           allowedRef,
         });
-        if (what.push && allowedRef) {
-          onPushed(what.jobId, what.epoch);
-          await fencePush(node, what.jobId, what.epoch, allowedRef);
-        }
         return undefined;
       }
 
@@ -2290,6 +2378,7 @@ git commit -m "feat(swarm): serve the node protocol and git over HTTPS to enroll
   - `configText(entries) → string`, exported: the git config file text for `[key, value]` pairs, values quoted.
   - `gitEnv: Record<string, string>`: extra environment for the workspace's own git calls (a remote node sets `GIT_SSL_CAINFO`, which outranks git config).
   - `pushUrl(ref) → string`: where `push` sends `HEAD:<ref>` instead of `origin`.
+  - `pushRef(ref) → string` (default: the ref itself): the ref name `push` writes; a remote node maps a job's result ref to its upload ref.
   - `pushRetryMs` (default 0) and `retryDelaysMs`: for that long, a push that fails for any reason except a 4xx answer (the broker refused it: a lost lease, say) is tried again, so a short broker outage does not throw away finished work.
 
 - [ ] **Step 1: Write the failing test**
@@ -2528,7 +2617,7 @@ export const configText = (entries) =>
     .join('');
 
 /**
- * @param {{ home: string, originUrl: string, repoKey: string, gitConfig?: [string, string][], gitEnv?: Record<string, string>, pushUrl?: (ref: string) => string, pushRetryMs?: number, retryDelaysMs?: number[] }} o
+ * @param {{ home: string, originUrl: string, repoKey: string, gitConfig?: [string, string][], gitEnv?: Record<string, string>, pushUrl?: (ref: string) => string, pushRef?: (ref: string) => string, pushRetryMs?: number, retryDelaysMs?: number[] }} o
  */
 export const createWorkspace = ({
   home,
@@ -2537,6 +2626,7 @@ export const createWorkspace = ({
   gitConfig = [],
   gitEnv = {},
   pushUrl,
+  pushRef = (ref) => ref,
   pushRetryMs = 0,
   retryDelaysMs = [1000, 2000, 5000, 10_000, 30_000],
 }) => {
@@ -2648,7 +2738,7 @@ export const createWorkspace = ({
             '-q',
             '--no-verify',
             pushUrl ? pushUrl(ref) : 'origin',
-            `HEAD:${ref}`,
+            `HEAD:${pushRef(ref)}`,
           ]);
           return;
         } catch (error) {
@@ -2694,7 +2784,7 @@ git commit -m "feat(swarm): let a workspace carry git config and push to a per-j
   - `profileMachine() → { hostname, platform, cpus, memoryGb, suggestedJobs, suggestedVerify }`; `suggestedJobs` is `min(4, max(1, floor(cpus / 2)))`.
   - `joinBroker({ token, home, name, maxAgentJobs, maxVerify, runner?, opencode?, replace? }) → { enrollment, file }`: reads the token, fetches the broker's certificate and refuses (before sending the token) unless its fingerprint is the token's; calls `join` (passing `replace`); removes any saved enrollment whose node the broker `replaced`, wherever it pointed; saves the enrollment `{ url, fingerprint, nodeId, credential, name, maxAgentJobs, maxVerify, runner, opencode, joinedAt }` and the certificate under `<home>/enrollments/` (mode 0600), replacing any earlier enrollment for the same URL.
   - `readEnrollments(home) → Enrollment[]`; `certFileFor(home, enrollment) → path`.
-  - `runRemoteNode({ enrollment, home, runnerFactory, log, retryMs?, signal? }) → { stop, done, nodeId }`. It registers first, retrying every `retryMs` (logging once) while the broker is unreachable, then builds an HTTPS workspace (`origin` = `<url>/git/exchange.git`, push URL per job, the credential header and pinned certificate in git config and `GIT_SSL_CAINFO`), a runner from `runnerFactory({ runner, opencode })`, and the phase 1 daemon with the broker's job settings. The workspace retries a push for up to 10 minutes. `done` settles with `'stopped'` after `stop()` or `signal`, or with the broker's message when it answers 401 (revoked) or 426 (upgrade); either ends the node.
+  - `runRemoteNode({ enrollment, home, runnerFactory, log, retryMs?, signal? }) → { stop, done, nodeId }`. It registers first, retrying every `retryMs` (logging once) while the broker is unreachable, then builds an HTTPS workspace (`origin` = `<url>/git/exchange.git`, push URL per job and its upload ref, the credential header and pinned certificate in git config and `GIT_SSL_CAINFO`), a runner from `runnerFactory({ runner, opencode })`, and the phase 1 daemon with the broker's job settings. The workspace retries a push for up to 10 minutes. `done` settles with `'stopped'` after `stop()` or `signal`, or with the broker's message when it answers 401 (revoked) or 426 (upgrade); either ends the node.
   - The phase 1 daemon gains `deliverForMs` (default 10 minutes) and `retryDelaysMs`. A finished job's `complete`, or a failed job's `fail`, that throws a `retryable` error is sent again until it is delivered, the daemon stops, the lease is lost, or the time is up. When a result cannot be delivered, the daemon reports a failure `could not deliver the result: …` that carries the result's `usage`, so the budget still counts the spend.
 
 - [ ] **Step 1: Write the failing test**
@@ -3161,6 +3251,7 @@ import { createNodeDaemon } from '../node/daemon.js';
 import { createWorkspace, repoKeyFor } from '../node/workspace.js';
 import { runJob } from '../node/jobs.js';
 import { createSemaphore } from '../semaphore.js';
+import { uploadRef } from './git-http.js';
 import { packageVersion } from '../paths.js';
 
 /**
@@ -3291,9 +3382,9 @@ export const joinBroker = async ({
 
 /** The job's id and epoch from its result ref. @param {string} ref */
 const jobOfRef = (ref) => {
-  const m = ref.match(/^refs\/swarm\/[^/]+\/j\/([^/]+)\/(\d+)$/);
+  const m = ref.match(/^refs\/swarm\/([^/]+)\/j\/([^/]+)\/(\d+)$/);
   if (!m) throw new Error(`not a job ref: ${ref}`);
-  return { jobId: m[1], epoch: m[2] };
+  return { runId: m[1], jobId: m[2], epoch: m[3] };
 };
 
 /**
@@ -3394,6 +3485,11 @@ export const runRemoteNode = async ({
     pushUrl: (ref) => {
       const { jobId, epoch } = jobOfRef(ref);
       return `${e.url}/git/push/${jobId}/${epoch}/exchange.git`;
+    },
+    // The broker creates the result ref itself when it accepts the result.
+    pushRef: (ref) => {
+      const { runId, jobId, epoch } = jobOfRef(ref);
+      return uploadRef(runId, jobId, Number(epoch));
     },
     // Finished work survives a broker restart: keep pushing while it is down.
     pushRetryMs: 10 * 60_000,
@@ -5458,12 +5554,13 @@ Edit `docs/swarm.md`:
    - Git runs through `git http-backend` against the broker's exchange repo
      only. Any enrolled node can fetch. A push goes to a URL naming one job and
      lease epoch; the broker refuses it unless that node holds that lease, and
-     a hook refuses any ref but that job's result ref (deletes included). A
-     node cut off long enough to lose its lease finds its late push and result
-     refused, and the job has already been run elsewhere. A push that loses
-     its lease while it is still arriving (the lease expires, or the node is
-     revoked) is checked again when git finishes, and the ref it made is
-     deleted.
+     a hook refuses any ref but that job's upload ref (deletes included). A
+     node never writes a job's result ref: the broker creates it when it
+     accepts the result, in the same transaction that checks the lease, and
+     never moves it. A node cut off long enough to lose its lease finds its
+     late push and result refused, and the job has already been run
+     elsewhere; a push that was already arriving when the lease was lost can
+     change only its own upload ref, which nothing reads.
    - What a node reports is not trusted for merging: the merge queue, on the
      broker's machine, re-runs the scope check and the checks before anything
      lands.
@@ -5546,6 +5643,48 @@ Edit `docs/specs/2026-12-09-superswarm-design.md`:
 1. Replace:
 
    ```markdown
+   | `swarm-epic/<run>/<slug>` | scheduler (merge queue) | Forks from `swarm/<run>` once the epic's dependencies are integrated; the ref itself is created at the epic's first merge (for a flat plan, the single epic `main`'s branch exists from the start). Not under `swarm/<run>/`: git can't hold a branch and a branch below it. |
+   | `swarm-stack/<run>/<NN>-<slug>` | `superswarm stack` | One per integrated epic, at the run-branch commit that merged it, in integration order: the stacked-PR layers. Copied into the user's repository. |
+   | `refs/swarm/<run>/j/<job>/<epoch>` | the node holding that lease | A job's result. Write-once, one per epoch. |
+
+   ### 8.3 Contract commit
+   ```
+
+   with:
+
+   ```markdown
+   | `swarm-epic/<run>/<slug>` | scheduler (merge queue) | Forks from `swarm/<run>` once the epic's dependencies are integrated; the ref itself is created at the epic's first merge (for a flat plan, the single epic `main`'s branch exists from the start). Not under `swarm/<run>/`: git can't hold a branch and a branch below it. |
+   | `swarm-stack/<run>/<NN>-<slug>` | `superswarm stack` | One per integrated epic, at the run-branch commit that merged it, in integration order: the stacked-PR layers. Copied into the user's repository. |
+   | `refs/swarm/<run>/j/<job>/<epoch>` | a local node holding that lease; for a remote node, the broker when it accepts the result | A job's result. Write-once, one per epoch. |
+   | `refs/swarm/<run>/in/<job>/<epoch>` | the remote node holding that lease | A remote job's upload: scratch, read only when its result is accepted, then deleted. |
+
+   ### 8.3 Contract commit
+   ```
+
+2. Replace:
+
+   ```markdown
+     reviews. Each is created detached at the job's start commit and removed
+     when the job ends. The agent commits.
+     The node pushes `HEAD:refs/swarm/<run>/j/<job>/<epoch>`.
+   - `setup_cmd` from the run config runs once per worktree, with a dependency
+     cache keyed by lockfile hash. A pool of pre-warmed worktrees is a later
+   ```
+
+   with:
+
+   ```markdown
+     reviews. Each is created detached at the job's start commit and removed
+     when the job ends. The agent commits.
+     The node pushes `HEAD:refs/swarm/<run>/j/<job>/<epoch>` (a remote node
+     pushes to the job's upload ref, `refs/swarm/<run>/in/<job>/<epoch>`).
+   - `setup_cmd` from the run config runs once per worktree, with a dependency
+     cache keyed by lockfile hash. A pool of pre-warmed worktrees is a later
+   ```
+
+3. Replace:
+
+   ```markdown
    | Control | Mechanism |
    |---|---|
    | Exposure | Loopback by default. `/swarm invite` binds a chosen interface (it suggests Tailscale or LAN) and says so. |
@@ -5567,14 +5706,14 @@ Edit `docs/specs/2026-12-09-superswarm-design.md`:
    | Transport | TLS on the node listener, never plain HTTP. A self-signed cert (made once with `openssl`, naming every invited host) is kept in `.swarm/tls/`. The join token carries its SHA-256 fingerprint, which the node pins for every request and gives git as its only CA. Inviting on a new host makes a new cert, so earlier nodes must join again. |
    | Join | Token = base64url(JSON `{ v, id, url, fp, exp }`) + HMAC-SHA256 with `.swarm/secret` (`node:crypto`, no JWT library). Uses are counted by the broker in an `invites` table, not trusted from the token. `superswarm invite --ttl 24h --uses 1`. Not offered through `/swarm`: the token is a credential and the command's output enters the session. |
    | Node identity | Joining trades the token for a random per-node credential (`Authorization: Bearer <node>.<secret>`), stored as a SHA-256 hash. `superswarm nodes revoke <name>` clears it and requeues the node's leases. |
-   | Git writes | `git http-backend` runs against the exchange repo only (`/git/exchange.git`, upload-pack only). A push goes to `/git/push/<job>/<epoch>/exchange.git` (receive-pack only); the broker checks the lease before spawning the backend, which it runs with `REMOTE_USER` and `SWARM_ALLOWED_REF=refs/swarm/<run>/j/<job>/<epoch>`. A `pre-receive` hook, set through `core.hooksPath` for these pushes only, rejects every other ref update, including deletes. A remote result must name that ref, holding the commit it reports. |
+   | Git writes | `git http-backend` runs against the exchange repo only (`/git/exchange.git`, upload-pack only). A push goes to `/git/push/<job>/<epoch>/exchange.git` (receive-pack only); the broker checks the lease before spawning the backend, which it runs with `REMOTE_USER` and `SWARM_ALLOWED_REF=refs/swarm/<run>/in/<job>/<epoch>`, the job's upload ref. A `pre-receive` hook, set through `core.hooksPath` for these pushes only, rejects every other ref update, including deletes. A remote result must name the job's result ref, and its upload ref must hold the commit it reports; the broker then creates the result ref (create, never move) inside the transaction that checks the lease and records the result. A push still arriving when its lease is lost can change only its upload ref. |
    | Git reads | Any authenticated node can fetch. Nodes see the code. That's acceptable under the threat model and documented. A node keeps its credential in its partial-clone cache's config (mode 0600), so git run by an agent in a worktree can fetch missing objects. |
    | Protocol | Every node request carries `x-superswarm-protocol`. A mismatch gets `426` with the command that runs the broker's version; the node stops. |
    | Untrusted results | Node gate results are advisory. The merge queue re-runs scope and verify on a `trusted_integrator` node: the coordinator by default. |
    | Agent permissions | Workers run OpenCode in worker mode with superagent's roster permissions: no `subagent`, `edit` limited to the worktree. Containerized jobs are an option for later. |
    ```
 
-2. Replace:
+4. Replace:
 
    ```markdown
       starts the broker if it isn't running (loopback, `.swarm/` created and
@@ -5614,7 +5753,7 @@ Edit `docs/specs/2026-12-09-superswarm-design.md`:
    ---
    ```
 
-3. Replace:
+5. Replace:
 
    ```markdown
    |---|---|
@@ -5634,7 +5773,7 @@ Edit `docs/specs/2026-12-09-superswarm-design.md`:
    | Coordinator laptop sleeps | Nodes retry with jittered backoff, and running jobs carry on locally. On wake, grace and renewal apply. |
    ```
 
-4. Replace:
+6. Replace:
 
    ```markdown
    | Budget exhausted | Run `PAUSED`. Panel and `/swarm status` say why. `/swarm resume --budget +$20`. |
@@ -5655,7 +5794,7 @@ Edit `docs/specs/2026-12-09-superswarm-design.md`:
    ---
    ```
 
-5. Replace:
+7. Replace:
 
    ```markdown
    smart-HTTP with the ref ACL, partial-clone workspaces, dependency cache,
