@@ -167,7 +167,9 @@ test('a node cut off mid-job loses the job to another node, and its late result 
   const wait = await cli(['wait', '--timeout', '120']);
   assert.equal(wait.code, 0, wait.stdout + wait.stderr + b.output());
   a.child.kill('SIGCONT'); // back: its lease is long gone
-  await sleep(4000);
+  await until('node a to learn it lost the lease', () =>
+    /lost the lease on job job_\w+; abandoning it/.test(a.output()),
+  );
 
   const store = openStore(path.join(repo, '.swarm', 'swarm.db'));
   try {
@@ -209,7 +211,7 @@ test('a node cut off mid-job loses the job to another node, and its late result 
   } finally {
     store.close();
   }
-  assert.match(a.output(), /lost the lease|failed on this node|lease .* is gone|no longer held/);
+  assert.match(a.output(), /lost the lease on job job_\w+; abandoning it/);
 });
 
 test('a remote node keeps its job through a broker crash and restart', async (t) => {
