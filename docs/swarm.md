@@ -298,14 +298,22 @@ push or lease, its jobs go back to the queue, and the node process stops.
   never moves it. A node cut off long enough to lose its lease finds its
   late push and result refused, and the job has already been run
   elsewhere; a push that was already arriving when the lease was lost can
-  change only its own upload ref, which nothing reads.
+  change only its own upload ref, which nothing reads. Upload refs are
+  deleted when the job's result is accepted; those of a result that was
+  refused, or of a job that failed or lost its lease, are left behind as
+  scratch.
+- Isolation is per node, not per job: agents running on one node share its
+  credential, so an agent could act on another job that node holds. The
+  merge queue's re-check below still applies, and this is within the
+  "machines you control" model.
 - What a node reports is not trusted for merging: the merge queue, on the
   broker's machine, re-runs the scope check and the checks before anything
   lands.
 - The broker and its nodes check each other's protocol version. A node
-  running an older or newer superswarm gets no jobs, and its error (and
-  `superswarm doctor` on the node) prints the command that runs a matching
-  version.
+  whose protocol version differs from the broker's is refused (HTTP 426),
+  and its error (and `superswarm doctor` on the node) prints the command
+  that runs a matching version. A node on a different release with the same
+  protocol version works as usual.
 
 **Restarts.** The broker keeps its address in `.swarm/remote.json` and
 listens there again when it next starts. Jobs a remote node holds get
