@@ -482,10 +482,11 @@ git commit -m "feat(swarm): make and reuse the broker's self-signed certificate"
   - `SCHEMA_VERSION` = 3. Migration 3 adds `nodes.joined_at` and the `invites` table (`id`, `expires_at`, `max_uses`, `used`, `created_at`).
   - Scheduler methods:
     - `createInvite({ ttlMs, uses }) → { id, expiresAt }`.
-    - `enrollNode({ inviteId, name, maxAgentJobs, maxVerify, versions }) → { nodeId, credential }`: one transaction that checks the invite (unknown or expired → 401 `has expired`; used up → 401 `has been used up`), the name (`^[\w.-]{1,64}$`, 400; taken by a node that is not revoked → 409), counts the use and inserts a remote node (`is_local = 0`, `trusted_integrator = 0`) with the hashed credential.
+    - `enrollNode({ inviteId, name, maxAgentJobs, maxVerify, versions, replace? }) → { nodeId, credential, replaced }`: one transaction that checks the invite (unknown or expired → 401 `has expired`; used up → 401 `has been used up`), the name (`^[\w.-]{1,64}$`, 400; taken by a remote node that is not revoked → 409 naming `--replace`), counts the use and inserts a remote node (`is_local = 0`, `trusted_integrator = 0`) with the hashed credential. With `replace`, a remote node already holding the name is revoked in the same transaction, as `revokeNode` would, and its id is listed in `replaced`. This is how a node joins again after the broker's certificate changed.
     - `authenticateNode(authorizationHeader) → node row | null`: only `Bearer node_<hex>.<credential>` of a node that is not revoked, compared in constant time.
     - `revokeNode(idOrName) → { revoked: string[], requeued: number }`: marks remote nodes `REVOKED`, clears their credential hash, and sends each job they hold back to the queue through `infraRetry` (reason `node <name> was revoked`). Never touches the local node.
     - `listNodes() → node[]`: local node first, then by name, each with `leased` (jobs it holds) and parsed `versions`; a remote node not seen for a lease period is reported `OFFLINE`.
+  - `lease` records the node as seen before it checks capacity, so an idle node that keeps polling stays `ONLINE`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -627,6 +628,33 @@ test('a remote node not heard from in a lease period is listed OFFLINE', () => {
   );
   assert.deepEqual(scheduler.listNodes()[1].versions, { superswarm: 'x' });
 });
+
+test('an idle node that keeps polling stays ONLINE', () => {
+  const { scheduler, clock } = setup();
+  const inv = scheduler.createInvite({ ttlMs: 60_000, uses: 1 });
+  const { nodeId } = scheduler.enrollNode({ inviteId: inv.id, name: 'box', ...INFO });
+  for (let i = 0; i < 3; i += 1) {
+    clock.t += 60_000;
+    assert.deepEqual(scheduler.lease(nodeId, 2), [], 'nothing to do');
+  }
+  assert.equal(scheduler.listNodes().find((n) => n.name === 'box').status, 'ONLINE');
+});
+
+test('joining again with replace revokes the old node of that name and requeues nothing it lacks', () => {
+  const { scheduler } = setup();
+  const inv = scheduler.createInvite({ ttlMs: 60_000, uses: 3 });
+  const first = scheduler.enrollNode({ inviteId: inv.id, name: 'box', ...INFO });
+  assert.deepEqual(first.replaced, []);
+  assert.throws(
+    () => scheduler.enrollNode({ inviteId: inv.id, name: 'box', ...INFO }),
+    /--replace/,
+  );
+  const second = scheduler.enrollNode({ inviteId: inv.id, name: 'box', ...INFO, replace: true });
+  assert.deepEqual(second.replaced, [first.nodeId]);
+  const byId = Object.fromEntries(scheduler.listNodes().map((n) => [n.id, n.status]));
+  assert.equal(byId[first.nodeId], 'REVOKED');
+  assert.equal(byId[second.nodeId], 'ONLINE');
+});
 ```
 
 Edit `tests/swarm/store.test.mjs`:
@@ -759,6 +787,30 @@ Edit `swarm/scheduler.js`:
 2. Replace:
 
    ```js
+     const lease = (nodeId, capacity) =>
+       store.tx(() => {
+         if (capacity <= 0) return [];
+         const at = now();
+         const rows = store.all(
+           `SELECT j.* FROM jobs j JOIN runs r ON r.id = j.run_id
+   ```
+
+   with:
+
+   ```js
+     const lease = (nodeId, capacity) =>
+       store.tx(() => {
+         const at = now();
+         // A poll is a sign of life even with nothing to lease.
+         store.run('UPDATE nodes SET last_seen_at = ? WHERE id = ?', at, nodeId);
+         if (capacity <= 0) return [];
+         const rows = store.all(
+           `SELECT j.* FROM jobs j JOIN runs r ON r.id = j.run_id
+   ```
+
+3. Replace:
+
+   ```js
        });
 
      const pauseRun = (/** @type {string} */ runId) =>
@@ -790,11 +842,29 @@ Edit `swarm/scheduler.js`:
        });
 
      /**
+      * Revoke one node row inside a transaction: its credential stops working
+      * and the jobs it holds go back to the queue. Returns how many.
+      * @param {any} node @param {number} at
+      */
+     const revokeRow = (node, at) => {
+       store.run("UPDATE nodes SET status = 'REVOKED', credential_hash = NULL WHERE id = ?", node.id);
+       const held = store.all(
+         "SELECT * FROM jobs WHERE status = 'LEASED' AND lease_node = ?",
+         node.id,
+       );
+       for (const row of held) infraRetry(readJob(row), at, `node ${node.name} was revoked`);
+       return held.length;
+     };
+
+     /**
       * Enroll a remote node with a verified invite: one use of the invite,
       * a new node row, and a credential returned once and stored hashed.
-      * @param {{ inviteId: string, name: string, maxAgentJobs: number, maxVerify: number, versions: object }} o
+      * With `replace`, an unrevoked node of the same name is revoked in the
+      * same transaction (its jobs go back to the queue), which is how a node
+      * joins again after the broker's certificate changed.
+      * @param {{ inviteId: string, name: string, maxAgentJobs: number, maxVerify: number, versions: object, replace?: boolean }} o
       */
-     const enrollNode = ({ inviteId, name, maxAgentJobs, maxVerify, versions }) =>
+     const enrollNode = ({ inviteId, name, maxAgentJobs, maxVerify, versions, replace = false }) =>
        store.tx(() => {
          const at = now();
          const invite = store.get('SELECT * FROM invites WHERE id = ?', inviteId);
@@ -810,13 +880,18 @@ Edit `swarm/scheduler.js`:
            throw Object.assign(new Error(`node name "${name}" may use letters, digits, . _ and -`), {
              status: 400,
            });
-         if (store.get("SELECT 1 FROM nodes WHERE name = ? AND status != 'REVOKED'", name))
+         const same = store.all(
+           "SELECT * FROM nodes WHERE name = ? AND status != 'REVOKED' AND is_local = 0",
+           name,
+         );
+         if (same.length && !replace)
            throw Object.assign(
              new Error(
-               `a node named ${name} has already joined; revoke it first or pick another --name`,
+               `a node named ${name} has already joined; join again with --replace to take its place, or pick another --name`,
              ),
              { status: 409 },
            );
+         for (const old of same) revokeRow(old, at);
          store.run('UPDATE invites SET used = used + 1 WHERE id = ?', inviteId);
          const id = newId('node');
          const credential = newCredential();
@@ -833,7 +908,7 @@ Edit `swarm/scheduler.js`:
            hashCredential(credential),
            at,
          );
-         return { nodeId: id, credential };
+         return { nodeId: id, credential, replaced: same.map((n) => n.id) };
        });
 
      /**
@@ -868,18 +943,7 @@ Edit `swarm/scheduler.js`:
            idOrName,
          );
          let requeued = 0;
-         for (const node of nodes) {
-           store.run(
-             "UPDATE nodes SET status = 'REVOKED', credential_hash = NULL WHERE id = ?",
-             node.id,
-           );
-           const held = store.all(
-             "SELECT * FROM jobs WHERE status = 'LEASED' AND lease_node = ?",
-             node.id,
-           );
-           for (const row of held) infraRetry(readJob(row), at, `node ${node.name} was revoked`);
-           requeued += held.length;
-         }
+         for (const node of nodes) requeued += revokeRow(node, at);
          return { revoked: nodes.map((n) => n.name), requeued };
        });
 
@@ -906,7 +970,7 @@ Edit `swarm/scheduler.js`:
        store.tx(() => {
    ```
 
-3. Replace:
+4. Replace:
 
    ```js
        recoverAfterRestart,
@@ -1249,13 +1313,14 @@ git commit -m "feat(swarm): serve the exchange repo over git smart-HTTP with a r
 - Produces, used by Tasks 7, 8 and 9:
   - `startRemoteServer({ scheduler, store, exchange, swarmDir, cert, key, secret, host, port, version, jobSettings, onChange, log, now }) → Promise<{ server, port, close }>`. Routes:
     - `GET /node/v1/hello` → `{ protocol, version }`, no credential.
-    - `POST /node/v1/join` `{ token, name, maxAgentJobs, maxVerify, versions }` → `{ nodeId, credential, protocol, version }`.
+    - `POST /node/v1/join` `{ token, name, maxAgentJobs, maxVerify, versions, replace }` → `{ nodeId, credential, replaced, protocol, version }`.
     - `POST /node/v1/register` → `{ nodeId, name, settings: jobSettings() }`; `lease` `{ capacity }` → `{ jobs }` (capped at the node's registered `maxAgentJobs`); `heartbeat` `{ leases }`; `complete` `{ jobId, epoch, result }`; `fail` `{ jobId, epoch, error, usage }`. All need the node credential (else 401) and the protocol header (else 426, before the body is read).
     - `complete` checks a non-null `result.ref` is the job's own ref and already holds `result.headSha` in the exchange repo (else 400); a stale lease is 409. Reported usage goes through `cleanUsage` on both `complete` and `fail`.
     - `/git/…`: node credential (else 401 with `WWW-Authenticate`), then `parseGitPath` (else 404); a push needs the lease at that epoch (else 409, logged as `refused a push from node <name> for job <id> epoch <n>: …`) and runs with that job's ref as `SWARM_ALLOWED_REF`.
   - `cleanUsage(usage) → { costUsd, inputTokens, outputTokens, model } | undefined`: non-numbers and negatives become 0, tokens are rounded.
   - `fetchPeerCert(url) → { cert, fingerprint }`: the certificate a broker presents, unverified, for a joining node to compare with its token.
-  - `createRemoteClient({ url, cert, fingerprint, nodeId?, credential?, timeoutMs? })` with `hello`, `join`, `register` (keeps the sent `settings`, read with `settings()`), `lease`, `heartbeat`, `complete`, `fail` — the local client's shape. It trusts only `cert` and checks the fingerprint in `checkServerIdentity`; broker errors are `BrokerError` with `status`; network errors read `cannot reach <url>: …`.
+  - `createRemoteClient({ url, cert, fingerprint, nodeId?, credential?, timeoutMs? })` with `hello`, `join`, `register` (keeps the sent `settings`, read with `settings()`), `lease`, `heartbeat`, `complete`, `fail` — the local client's shape. It trusts only `cert` and checks the fingerprint in `checkServerIdentity`. An IPv6 URL (`https://[::1]:…`) connects to the bare address, and an IP address gets no SNI name. Broker errors are `BrokerError` with `status`, and `retryable` for a 5xx. Network errors, and a reply cut off after its headers, read `cannot reach <url>: …` or `closed the connection mid-answer` and are `retryable`, so a caller never waits on a request that cannot settle.
+  - `endpoint(url) → { host, port, servername }`, exported for its test.
   - `tests/swarm/helpers/remote-broker.mjs`: `remoteBroker(t)` (a real exchange repo, a run `r1` of two tasks writing `a.js` and `b.js`, the server on 127.0.0.1, `invite()`, `enroll(name)`, `closeRemote()`), `task`, `JOB_SETTINGS`.
 
 - [ ] **Step 1: Write the failing test**
@@ -1428,7 +1493,12 @@ import { git, gitOut } from '../../swarm/git.js';
 import { jobRef } from '../../swarm/exchange.js';
 import { ensureCert } from '../../swarm/remote/tls.js';
 import { cleanUsage } from '../../swarm/remote/server.js';
-import { createRemoteClient, fetchPeerCert, BrokerError } from '../../swarm/remote/client.js';
+import {
+  createRemoteClient,
+  fetchPeerCert,
+  BrokerError,
+  endpoint,
+} from '../../swarm/remote/client.js';
 import { remoteBroker } from './helpers/remote-broker.mjs';
 import { tmpDir, writeFile, commitAll } from './helpers/git-fixture.mjs';
 
@@ -1617,6 +1687,42 @@ test('git over HTTPS: partial clone, only the held job ref, stale epochs refused
   await assert.rejects(n.client.lease(n.nodeId, 1), (e) => e.status === 401);
   assert.notEqual((await ls({ GIT_SSL_CAINFO: b.certFile })).code, 0);
   assert.match((await ls(m.gitEnv)).stdout, /refs\/heads\/swarm\/r1/);
+});
+
+test('an IPv6 URL connects to the bare address, with no SNI for an IP', () => {
+  assert.deepEqual(endpoint(new URL('https://[::1]:7443')), {
+    host: '::1',
+    port: 7443,
+    servername: undefined,
+  });
+  assert.deepEqual(endpoint(new URL('https://10.0.0.2:7443')), {
+    host: '10.0.0.2',
+    port: 7443,
+    servername: undefined,
+  });
+  assert.deepEqual(endpoint(new URL('https://broker.lan')), {
+    host: 'broker.lan',
+    port: 443,
+    servername: 'broker.lan',
+  });
+});
+
+test('a reply cut off mid-body is a retryable error, not a hang', async (t) => {
+  const { cert, key, fingerprint } = ensureCert(tmpDir('swarm-tls-cut'), ['127.0.0.1']);
+  const server = https.createServer({ cert, key }, (req, res) => {
+    // Promise a long body, send part of it, then drop the connection.
+    res.writeHead(200, { 'content-type': 'application/json', 'content-length': '100' });
+    res.write('{"partial":');
+    setTimeout(() => res.socket.destroy(), 20);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = `https://127.0.0.1:${server.address().port}`;
+  const client = createRemoteClient({ url, cert, fingerprint });
+  await assert.rejects(
+    client.register({}),
+    (e) => e.retryable === true && /mid-answer/.test(e.message),
+  );
 });
 ```
 
@@ -1855,8 +1961,12 @@ export const startRemoteServer = ({
           maxAgentJobs: Math.max(0, Math.floor(Number(body.maxAgentJobs) || 0)),
           maxVerify: Math.max(1, Math.floor(Number(body.maxVerify) || 1)),
           versions: body.versions ?? {},
+          replace: body.replace === true,
         });
-        log(`node ${body.name} joined as ${enrolled.nodeId}`);
+        log(
+          `node ${body.name} joined as ${enrolled.nodeId}` +
+            (enrolled.replaced.length ? ` (replacing ${enrolled.replaced.join(', ')})` : ''),
+        );
         return send(200, { ...enrolled, protocol: PROTOCOL, version });
       }
       const route = nodeRoutes[m[1]];
@@ -1902,6 +2012,7 @@ Create `swarm/remote/client.js`:
 import https from 'node:https';
 import tls from 'node:tls';
 import crypto from 'node:crypto';
+import net from 'node:net';
 import { PROTOCOL, PROTOCOL_HEADER } from './protocol.js';
 
 /** @param {Buffer} der */
@@ -1924,12 +2035,7 @@ export const fetchPeerCert = (url, timeoutMs = 10000) =>
       reject(new Error(`the broker URL must be https:// (got ${url})`));
       return;
     }
-    const socket = tls.connect({
-      host: u.hostname,
-      port: Number(u.port || 443),
-      servername: /^[\d.]+$/.test(u.hostname) ? undefined : u.hostname,
-      rejectUnauthorized: false,
-    });
+    const socket = tls.connect({ ...endpoint(u), rejectUnauthorized: false });
     socket.setTimeout(timeoutMs, () => {
       socket.destroy();
       reject(new Error(`no answer from ${url} within ${timeoutMs / 1000}s`));
@@ -1947,15 +2053,29 @@ export const fetchPeerCert = (url, timeoutMs = 10000) =>
     socket.once('error', (error) => reject(new Error(`cannot reach ${url}: ${error.message}`)));
   });
 
-/** An error from the broker, with its HTTP status. */
+/**
+ * Where to connect for a broker URL: its host without IPv6 brackets
+ * (`URL.hostname` keeps them), and the TLS server name (none for an IP).
+ * @param {URL} u
+ */
+export const endpoint = (u) => {
+  const host = u.hostname.replace(/^\[(.*)\]$/, '$1');
+  return { host, port: Number(u.port || 443), servername: net.isIP(host) ? undefined : host };
+};
+
+/** An error from the broker, with its HTTP status. A 5xx is worth retrying. */
 export class BrokerError extends Error {
   /** @param {number} status @param {string} message */
   constructor(status, message) {
     super(message);
     this.name = 'BrokerError';
     this.status = status;
+    this.retryable = status >= 500;
   }
 }
+
+/** The broker could not be reached: worth retrying. @param {string} message */
+const unreachable = (message) => Object.assign(new Error(message), { retryable: true });
 
 /**
  * @param {{ url: string, cert: string, fingerprint: string, nodeId?: string, credential?: string, timeoutMs?: number }} o
@@ -1981,12 +2101,10 @@ export const createRemoteClient = ({
       const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
       const req = https.request(
         {
-          host: base.hostname,
-          port: Number(base.port || 443),
+          ...endpoint(base),
           path: route,
           method,
           ca: cert,
-          servername: /^[\d.]+$/.test(base.hostname) ? undefined : base.hostname,
           checkServerIdentity: (_host, peer) =>
             peer.fingerprint256 === fingerprint
               ? undefined
@@ -2004,6 +2122,11 @@ export const createRemoteClient = ({
           /** @type {Buffer[]} */
           const chunks = [];
           res.on('data', (c) => chunks.push(c));
+          // A connection cut after the headers ends neither the body nor the request.
+          res.on('close', () => {
+            if (!res.complete)
+              reject(unreachable(`the broker at ${url} closed the connection mid-answer`));
+          });
           res.on('end', () => {
             const text = Buffer.concat(chunks).toString('utf8');
             /** @type {any} */
@@ -2030,7 +2153,9 @@ export const createRemoteClient = ({
       );
       req.on('error', (error) =>
         reject(
-          error instanceof BrokerError ? error : new Error(`cannot reach ${url}: ${error.message}`),
+          error instanceof BrokerError
+            ? error
+            : unreachable(`cannot reach ${url}: ${error.message}`),
         ),
       );
       req.end(data);
@@ -2090,68 +2215,165 @@ git commit -m "feat(swarm): serve the node protocol and git over HTTPS to enroll
 **Interfaces:**
 - Consumes: phase 1's `createWorkspace`.
 - Produces, used by Task 7: `createWorkspace` takes three optional settings; without them it behaves exactly as before.
-  - `gitConfig: [key, value][]`: passed to every git call the workspace makes (through `GIT_CONFIG_COUNT`, so nothing appears on a command line) and written into the cache repo's config after the first clone, which is then made mode 0600. Git commands an agent runs in a worktree read the same config, so they can fetch missing blobs from the broker too.
+  - `gitConfig: [key, value][]`: passed to every git call the workspace makes (through `GIT_CONFIG_COUNT`, so nothing appears on a command line). After the first clone it is written, by Node and not by `git config`, to `<cache>/superswarm-credentials.config`: created mode 0600 through a temporary file and a rename, so the credential is never in argv, in a `GitError`, or in a file anyone else can read. The cache's own config gets one `include.path` naming that file. Git commands an agent runs in a worktree read the same config, so they can fetch missing blobs from the broker too.
+  - `configText(entries) → string`, exported: the git config file text for `[key, value]` pairs, values quoted.
   - `gitEnv: Record<string, string>`: extra environment for the workspace's own git calls (a remote node sets `GIT_SSL_CAINFO`, which outranks git config).
   - `pushUrl(ref) → string`: where `push` sends `HEAD:<ref>` instead of `origin`.
+  - `pushRetryMs` (default 0) and `retryDelaysMs`: for that long, a push that fails for any reason except a 4xx answer (the broker refused it: a lost lease, say) is tried again, so a short broker outage does not throw away finished work.
 
 - [ ] **Step 1: Write the failing test**
 
-Edit `tests/swarm/workspace.test.mjs`:
+Replace the whole of `tests/swarm/workspace.test.mjs` with:
 
-1. Replace:
+```js
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { git, gitOut } from '../../swarm/git.js';
+import { ensureExchange, fetchBase, createRunRefs, jobRef } from '../../swarm/exchange.js';
+import { createWorkspace, repoKeyFor } from '../../swarm/node/workspace.js';
+import { makeRepo, writeFile, commitAll, tmpDir } from './helpers/git-fixture.mjs';
 
-   ```js
-     await git(two.dir, ['status']);
-   });
-   ```
+const fixture = async () => {
+  const repo = await makeRepo();
+  const swarmDir = path.join(repo, '.swarm');
+  const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
+  const base = await fetchBase({ exchange, repoRoot: repo, runId: 'r1' });
+  await createRunRefs({ exchange, runId: 'r1', baseSha: base, epicSlug: 'main' });
+  const originUrl = pathToFileURL(exchange).href;
+  const ws = createWorkspace({
+    home: tmpDir('swarm-home'),
+    originUrl,
+    repoKey: repoKeyFor(originUrl),
+  });
+  return { exchange, base, ws };
+};
 
-   with:
+test('prepare checks out the sha with an ignored scratch directory', async () => {
+  const { base, ws } = await fixture();
+  const { dir, scratch } = await ws.prepare('job_1', base);
+  assert.equal(await ws.head(dir), base);
+  assert.equal(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), 'hello\n');
+  assert.equal(scratch, path.join(dir, '.superagent', 'swarm', 'job_1'));
+  fs.writeFileSync(path.join(scratch, 'brief.md'), 'brief');
+  assert.equal(await gitOut(dir, ['status', '--porcelain']), '', 'scratch is ignored');
+  assert.ok(fs.existsSync(path.join(ws.cachePath, 'HEAD')));
+});
 
-   ```js
-     await git(two.dir, ['status']);
-   });
+test('commits pushed from a worktree land on the job ref', async () => {
+  const { exchange, base, ws } = await fixture();
+  const { dir } = await ws.prepare('job_2', base);
+  writeFile(dir, 'src/a.js', 'a\n');
+  const head = await commitAll(dir, 'task');
+  await ws.push(dir, jobRef('r1', 'job_2', 1));
+  assert.equal(await gitOut(exchange, ['rev-parse', jobRef('r1', 'job_2', 1)]), head);
+  await ws.remove('job_2');
+  assert.equal(fs.existsSync(dir), false);
+  const list = await gitOut(ws.cachePath, ['worktree', 'list']);
+  assert.ok(!list.includes('job_2'));
+});
 
-   test('a remote workspace keeps its git config private and pushes to the job URL', async () => {
-     const { exchange, base } = await fixture();
-     const originUrl = pathToFileURL(exchange).href;
-     // A second bare repo stands in for the broker's per-job push URL.
-     const pushTarget = path.join(tmpDir('swarm-push'), 'push.git');
-     await git(path.dirname(pushTarget), ['clone', '-q', '--bare', exchange, pushTarget]);
-     const pushed = [];
-     const ws = createWorkspace({
-       home: tmpDir('swarm-home'),
-       originUrl,
-       repoKey: repoKeyFor(originUrl),
-       gitConfig: [['http.https://broker.test/.extraHeader', 'Authorization: Bearer node_1.secret']],
-       gitEnv: { SUPERSWARM_TEST_MARKER: '1' },
-       pushUrl: (ref) => {
-         pushed.push(ref);
-         return pathToFileURL(pushTarget).href;
-       },
-     });
-     const { dir } = await ws.prepare('job_r', base);
-     assert.equal(
-       await gitOut(ws.cachePath, ['config', 'http.https://broker.test/.extraHeader']),
-       'Authorization: Bearer node_1.secret',
-     );
-     assert.equal(fs.statSync(path.join(ws.cachePath, 'config')).mode & 0o777, 0o600);
-     writeFile(dir, 'r.txt', 'r\n');
-     const head = await commitAll(dir, 'r');
-     const ref = jobRef('r1', 'job_r', 2);
-     await ws.push(dir, ref);
-     assert.deepEqual(pushed, [ref]);
-     assert.equal(await gitOut(pushTarget, ['rev-parse', ref]), head);
-     assert.equal(
-       (await git(exchange, ['rev-parse', '-q', '--verify', ref], { allowFail: true })).code,
-       1,
-     );
-   });
-   ```
+test('concurrent prepares on one cache do not collide', async () => {
+  const { base, ws } = await fixture();
+  const dirs = await Promise.all(['a', 'b', 'c', 'd'].map((id) => ws.prepare(`job_${id}`, base)));
+  assert.equal(new Set(dirs.map((d) => d.dir)).size, 4);
+  for (const { dir } of dirs) assert.equal(await ws.head(dir), base);
+});
+
+test('prepare can check out a commit pushed by another job', async () => {
+  const { base, ws } = await fixture();
+  const one = await ws.prepare('job_x', base);
+  writeFile(one.dir, 'x.txt', 'x\n');
+  const head = await commitAll(one.dir, 'x');
+  await ws.push(one.dir, jobRef('r1', 'job_x', 1));
+  await ws.remove('job_x');
+  const two = await ws.prepare('job_y', head);
+  assert.equal(fs.readFileSync(path.join(two.dir, 'x.txt'), 'utf8'), 'x\n');
+  await git(two.dir, ['status']);
+});
+
+test('a remote workspace keeps its git config private and pushes to the job URL', async () => {
+  const { exchange, base } = await fixture();
+  const originUrl = pathToFileURL(exchange).href;
+  // A second bare repo stands in for the broker's per-job push URL.
+  const pushTarget = path.join(tmpDir('swarm-push'), 'push.git');
+  await git(path.dirname(pushTarget), ['clone', '-q', '--bare', exchange, pushTarget]);
+  const pushed = [];
+  const home = tmpDir('swarm-home');
+  const options = {
+    home,
+    originUrl,
+    repoKey: repoKeyFor(originUrl),
+    gitConfig: [['http.https://broker.test/.extraHeader', 'Authorization: Bearer node_1.secret']],
+    gitEnv: { SUPERSWARM_TEST_MARKER: '1' },
+    pushUrl: (ref) => {
+      pushed.push(ref);
+      return pathToFileURL(pushTarget).href;
+    },
+  };
+  const ws = createWorkspace(options);
+  const { dir } = await ws.prepare('job_r', base);
+  assert.equal(
+    await gitOut(ws.cachePath, ['config', 'http.https://broker.test/.extraHeader']),
+    'Authorization: Bearer node_1.secret',
+  );
+  // The secret lives only in a private file the config includes, never in argv.
+  const creds = path.join(ws.cachePath, 'superswarm-credentials.config');
+  assert.equal(fs.statSync(creds).mode & 0o777, 0o600);
+  assert.ok(!fs.readFileSync(path.join(ws.cachePath, 'config'), 'utf8').includes('secret'));
+  assert.ok(fs.readFileSync(creds, 'utf8').includes('node_1.secret'));
+  // A restarted node rewrites the file without including it twice.
+  await createWorkspace(options).prepare('job_2', base);
+  assert.deepEqual(
+    (await gitOut(ws.cachePath, ['config', '--get-all', 'include.path'])).split('\n'),
+    ['superswarm-credentials.config'],
+  );
+  writeFile(dir, 'r.txt', 'r\n');
+  const head = await commitAll(dir, 'r');
+  const ref = jobRef('r1', 'job_r', 2);
+  await ws.push(dir, ref);
+  assert.deepEqual(pushed, [ref]);
+  assert.equal(await gitOut(pushTarget, ['rev-parse', ref]), head);
+  assert.equal(
+    (await git(exchange, ['rev-parse', '-q', '--verify', ref], { allowFail: true })).code,
+    1,
+  );
+});
+
+test('a push the broker cannot take yet is retried; a 4xx refusal is not', async () => {
+  const { exchange, base } = await fixture();
+  const originUrl = pathToFileURL(exchange).href;
+  const target = path.join(tmpDir('swarm-push-later'), 'push.git');
+  let tries = 0;
+  const ws = createWorkspace({
+    home: tmpDir('swarm-home'),
+    originUrl,
+    repoKey: repoKeyFor(originUrl),
+    pushUrl: () => {
+      tries += 1;
+      return pathToFileURL(target).href;
+    },
+    pushRetryMs: 60_000,
+    retryDelaysMs: [20],
+  });
+  const { dir } = await ws.prepare('job_p', base);
+  writeFile(dir, 'p.txt', 'p\n');
+  const head = await commitAll(dir, 'p');
+  const ref = jobRef('r1', 'job_p', 1);
+  // The target appears only after the first attempts fail, like a broker coming back.
+  setTimeout(() => void git(path.dirname(target), ['init', '-q', '--bare', target]), 100);
+  await ws.push(dir, ref);
+  assert.ok(tries > 1);
+  assert.equal(await gitOut(target, ['rev-parse', ref]), head);
+});
+```
 
 - [ ] **Step 2: Run the test to verify it fails**
 
 Run: `node --test tests/swarm/workspace.test.mjs`
-Expected: FAIL. The new test finds no `extraHeader` in the cache's config.
+Expected: FAIL. The cache has no `superswarm-credentials.config`, and `pushRetryMs` is ignored.
 
 - [ ] **Step 3: Implement**
 
@@ -2164,11 +2386,14 @@ Replace the whole of `swarm/node/workspace.js` with:
  * repo, and one worktree per job. The local node reaches the exchange over
  * file://; a remote node over HTTPS, with `gitConfig` (its credential
  * header and the broker's certificate) set for every git call and kept in
- * the cache's config, so git commands an agent runs in a worktree can
- * fetch missing objects too. `gitEnv` adds variables to the node's own git
+ * a private file the cache's config includes, so git commands an agent
+ * runs in a worktree can fetch missing objects too. The values never go
+ * on a command line. `gitEnv` adds variables to the node's own git
  * calls (a remote node points GIT_SSL_CAINFO, which outranks the config, at
  * the broker's certificate). A remote node pushes each result to its own
- * job's URL (`pushUrl`), which the broker checks against the lease.
+ * job's URL (`pushUrl`), which the broker checks against the lease; a push
+ * the broker could not be reached for is retried for up to `pushRetryMs`
+ * (a 4xx answer, such as a lost lease, is final).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -2179,9 +2404,29 @@ export const repoKeyFor = (/** @type {string} */ originUrl) =>
   crypto.createHash('sha256').update(originUrl).digest('hex').slice(0, 16);
 
 const EXCLUDE_LINE = '/.superagent/swarm/';
+const CREDENTIALS_FILE = 'superswarm-credentials.config';
+
+/** A git config value, quoted. @param {string} v */
+const quote = (v) => `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
 /**
- * @param {{ home: string, originUrl: string, repoKey: string, gitConfig?: [string, string][], gitEnv?: Record<string, string>, pushUrl?: (ref: string) => string }} o
+ * `section.sub.section.name` entries as git config file text.
+ * @param {[string, string][]} entries
+ */
+export const configText = (entries) =>
+  entries
+    .map(([key, value]) => {
+      const first = key.indexOf('.');
+      const last = key.lastIndexOf('.');
+      const section = key.slice(0, first);
+      const sub = first === last ? null : key.slice(first + 1, last);
+      const head = sub === null ? `[${section}]` : `[${section} ${quote(sub)}]`;
+      return `${head}\n\t${key.slice(last + 1)} = ${quote(value)}\n`;
+    })
+    .join('');
+
+/**
+ * @param {{ home: string, originUrl: string, repoKey: string, gitConfig?: [string, string][], gitEnv?: Record<string, string>, pushUrl?: (ref: string) => string, pushRetryMs?: number, retryDelaysMs?: number[] }} o
  */
 export const createWorkspace = ({
   home,
@@ -2190,6 +2435,8 @@ export const createWorkspace = ({
   gitConfig = [],
   gitEnv = {},
   pushUrl,
+  pushRetryMs = 0,
+  retryDelaysMs = [1000, 2000, 5000, 10_000, 30_000],
 }) => {
   const cachePath = path.join(home, 'cache', `${repoKey}.git`);
   const worktrees = path.join(home, 'worktrees');
@@ -2236,8 +2483,18 @@ export const createWorkspace = ({
           cachePath,
         ]);
       }
-      for (const [k, v] of gitConfig) await git(cachePath, ['config', k, v]);
-      if (gitConfig.length) fs.chmodSync(path.join(cachePath, 'config'), 0o600);
+      if (gitConfig.length) {
+        // Written private from the start (mode on create, then an atomic rename).
+        const file = path.join(cachePath, CREDENTIALS_FILE);
+        fs.rmSync(`${file}.tmp`, { force: true });
+        fs.writeFileSync(`${file}.tmp`, configText(gitConfig), { mode: 0o600 });
+        fs.renameSync(`${file}.tmp`, file);
+        const included = (
+          await git(cachePath, ['config', '--get-all', 'include.path'], { allowFail: true })
+        ).stdout.split('\n');
+        if (!included.includes(CREDENTIALS_FILE))
+          await git(cachePath, ['config', '--add', 'include.path', CREDENTIALS_FILE]);
+      }
       const email = (
         await git(cachePath, ['config', 'user.email'], { allowFail: true })
       ).stdout.trim();
@@ -2281,7 +2538,25 @@ export const createWorkspace = ({
       }),
     head: (/** @type {string} */ dir) => gitOut(dir, ['rev-parse', 'HEAD']),
     push: async (/** @type {string} */ dir, /** @type {string} */ ref) => {
-      await g(dir, ['push', '-q', '--no-verify', pushUrl ? pushUrl(ref) : 'origin', `HEAD:${ref}`]);
+      const end = Date.now() + pushRetryMs;
+      for (let i = 0; ; i += 1) {
+        try {
+          await g(dir, [
+            'push',
+            '-q',
+            '--no-verify',
+            pushUrl ? pushUrl(ref) : 'origin',
+            `HEAD:${ref}`,
+          ]);
+          return;
+        } catch (error) {
+          const refused = /returned error: 4\d\d/.test(/** @type {any} */ (error)?.stderr ?? '');
+          if (refused || Date.now() >= end) throw error;
+          await new Promise((r) =>
+            setTimeout(r, retryDelaysMs[Math.min(i, retryDelaysMs.length - 1)]),
+          );
+        }
+      }
     },
     remove: (/** @type {string} */ jobId) => serial(() => removeUnlocked(jobId)),
   };
@@ -2307,15 +2582,18 @@ git commit -m "feat(swarm): let a workspace carry git config and push to a per-j
 
 **Files:**
 - Create: `swarm/remote/node.js`
+- Modify: `swarm/node/daemon.js`
+- Modify: `tests/swarm/daemon.test.mjs`
 - Test: `tests/swarm/remote-node.test.mjs`
 
 **Interfaces:**
 - Consumes: Task 1 (`readToken`), Task 5 (`createRemoteClient`, `fetchPeerCert`, `BrokerError`), Task 6 (workspace settings); phase 1's `createNodeDaemon`, `runJob`, `createSemaphore`, `repoKeyFor`, `packageVersion`.
 - Produces, used by Tasks 8, 9 and 10:
   - `profileMachine() → { hostname, platform, cpus, memoryGb, suggestedJobs, suggestedVerify }`; `suggestedJobs` is `min(4, max(1, floor(cpus / 2)))`.
-  - `joinBroker({ token, home, name, maxAgentJobs, maxVerify, runner?, opencode? }) → { enrollment, file }`: reads the token, fetches the broker's certificate and refuses (before sending the token) unless its fingerprint is the token's; calls `join`; saves the enrollment `{ url, fingerprint, nodeId, credential, name, maxAgentJobs, maxVerify, runner, opencode, joinedAt }` and the certificate under `<home>/enrollments/` (mode 0600), replacing any earlier enrollment for the same URL.
+  - `joinBroker({ token, home, name, maxAgentJobs, maxVerify, runner?, opencode?, replace? }) → { enrollment, file }`: reads the token, fetches the broker's certificate and refuses (before sending the token) unless its fingerprint is the token's; calls `join` (passing `replace`); removes any saved enrollment whose node the broker `replaced`, wherever it pointed; saves the enrollment `{ url, fingerprint, nodeId, credential, name, maxAgentJobs, maxVerify, runner, opencode, joinedAt }` and the certificate under `<home>/enrollments/` (mode 0600), replacing any earlier enrollment for the same URL.
   - `readEnrollments(home) → Enrollment[]`; `certFileFor(home, enrollment) → path`.
-  - `runRemoteNode({ enrollment, home, runnerFactory, log, retryMs?, signal? }) → { stop, done, nodeId }`. It registers first, retrying every `retryMs` (logging once) while the broker is unreachable, then builds an HTTPS workspace (`origin` = `<url>/git/exchange.git`, push URL per job, the credential header and pinned certificate in git config and `GIT_SSL_CAINFO`), a runner from `runnerFactory({ runner, opencode })`, and the phase 1 daemon with the broker's job settings. `done` settles with `'stopped'` after `stop()` or `signal`, or with the broker's message when it answers 401 (revoked) or 426 (upgrade); either ends the node.
+  - `runRemoteNode({ enrollment, home, runnerFactory, log, retryMs?, signal? }) → { stop, done, nodeId }`. It registers first, retrying every `retryMs` (logging once) while the broker is unreachable, then builds an HTTPS workspace (`origin` = `<url>/git/exchange.git`, push URL per job, the credential header and pinned certificate in git config and `GIT_SSL_CAINFO`), a runner from `runnerFactory({ runner, opencode })`, and the phase 1 daemon with the broker's job settings. The workspace retries a push for up to 10 minutes. `done` settles with `'stopped'` after `stop()` or `signal`, or with the broker's message when it answers 401 (revoked) or 426 (upgrade); either ends the node.
+  - The phase 1 daemon gains `deliverForMs` (default 10 minutes) and `retryDelaysMs`. A finished job's `complete`, or a failed job's `fail`, that throws a `retryable` error is sent again until it is delivered, the daemon stops, the lease is lost, or the time is up. When a result cannot be delivered, the daemon reports a failure `could not deliver the result: …` that carries the result's `usage`, so the budget still counts the spend.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -2461,11 +2739,12 @@ test('a remote node runs jobs over HTTPS and stops when it is revoked', async (t
     b.store.get("SELECT spent_tokens FROM runs WHERE id = 'r1'").spent_tokens > 0,
     'usage was reported',
   );
-  const cache = fs.readFileSync(
-    path.join(home, 'cache', fs.readdirSync(path.join(home, 'cache'))[0], 'config'),
-    'utf8',
+  const cacheDir = path.join(home, 'cache', fs.readdirSync(path.join(home, 'cache'))[0]);
+  assert.doesNotMatch(fs.readFileSync(path.join(cacheDir, 'config'), 'utf8'), /Bearer/);
+  assert.match(
+    fs.readFileSync(path.join(cacheDir, 'superswarm-credentials.config'), 'utf8'),
+    /extraHeader = "Authorization: Bearer node_/,
   );
-  assert.match(cache, /extraHeader = Authorization: Bearer node_/);
 
   b.scheduler.revokeNode('n1');
   const reason = await Promise.race([
@@ -2506,14 +2785,259 @@ test('a node that cannot reach its broker waits, and can be stopped while waitin
   assert.equal(await node.done, 'stopped');
   assert.equal(fs.existsSync(path.join(home, 'cache')), false, 'nothing was set up');
 });
+
+test("after the broker certificate changes, join --replace takes the old node's place", async (t) => {
+  const b = await remoteBroker(t);
+  const home = tmpDir('swarm-node-home');
+  const first = await joinBroker({
+    token: b.invite(),
+    home,
+    name: 'n1',
+    maxAgentJobs: 1,
+    maxVerify: 1,
+  });
+  // An enrollment left from an older address of this broker, as after a re-invite.
+  const stale = { ...first.enrollment, url: 'https://127.0.0.1:1' };
+  fs.writeFileSync(path.join(home, 'enrollments', 'stale.json'), JSON.stringify(stale));
+  await assert.rejects(
+    joinBroker({ token: b.invite(), home, name: 'n1', maxAgentJobs: 1, maxVerify: 1 }),
+    /--replace/,
+  );
+  const second = await joinBroker({
+    token: b.invite(),
+    home,
+    name: 'n1',
+    maxAgentJobs: 1,
+    maxVerify: 1,
+    replace: true,
+  });
+  assert.deepEqual(
+    readEnrollments(home).map((e) => e.nodeId),
+    [second.enrollment.nodeId],
+  );
+  assert.equal(
+    b.store.get('SELECT status FROM nodes WHERE id = ?', first.enrollment.nodeId).status,
+    'REVOKED',
+  );
+});
 ```
 
-- [ ] **Step 2: Run the test to verify it fails**
+Edit `tests/swarm/daemon.test.mjs`:
 
-Run: `node --test tests/swarm/remote-node.test.mjs`
-Expected: FAIL. `swarm/remote/node.js` does not exist.
+1. Replace:
+
+   ```js
+     assert.equal(jobStatus()[0].status, 'LEASED', 'left for the reaper or restart recovery');
+   });
+   ```
+
+   with:
+
+   ```js
+     assert.equal(jobStatus()[0].status, 'LEASED', 'left for the reaper or restart recovery');
+   });
+
+   const unreachable = () => Object.assign(new Error('cannot reach the broker'), { retryable: true });
+
+   test('a result the broker cannot be reached for is retried until it is delivered', async () => {
+     const { client, jobStatus } = setup(1);
+     let downFor = 3;
+     const flaky = {
+       ...client,
+       complete: async (...a) => {
+         if (downFor-- > 0) throw unreachable();
+         return client.complete(...a);
+       },
+     };
+     const daemon = daemonFor(flaky, async () => ({ outcome: 'done' }), { retryDelaysMs: [5] });
+     await daemon.start();
+     await until(() => jobStatus()[0].status === 'DONE');
+     assert.equal(jobStatus()[0].infra_retries, 0, 'not re-run');
+     await daemon.stop();
+   });
+
+   test('a result that cannot be delivered still reports what the job spent', async () => {
+     const { client, store } = setup(1);
+     const refusing = {
+       ...client,
+       complete: async () => {
+         throw Object.assign(new Error('refused'), { status: 400 });
+       },
+     };
+     const usage = { model: 'm', inputTokens: 7, outputTokens: 3, costUsd: 0.5 };
+     const daemon = daemonFor(refusing, async () => ({ outcome: 'done', usage }));
+     await daemon.start();
+     await until(() => store.get('SELECT spent_micros FROM runs').spent_micros >= 500000);
+     await daemon.stop();
+   });
+   ```
+
+- [ ] **Step 2: Run the tests to verify they fail**
+
+Run: `node --test tests/swarm/remote-node.test.mjs tests/swarm/daemon.test.mjs`
+Expected: FAIL. `swarm/remote/node.js` does not exist, and the daemon drops a result it cannot deliver.
 
 - [ ] **Step 3: Implement**
+
+Edit `swarm/node/daemon.js`:
+
+1. Replace:
+
+   ```js
+    * deadline, renew leases on a heartbeat, and report results. A job whose
+    * lease the broker no longer recognises is aborted and its result dropped.
+    */
+   ```
+
+   with:
+
+   ```js
+    * deadline, renew leases on a heartbeat, and report results. A job whose
+    * lease the broker no longer recognises is aborted and its result dropped.
+    * A report the broker could not be reached for (an error marked
+    * `retryable`) is retried for up to `deliverForMs` while the job is still
+    * this node's; a result that never arrives is reported as a failure that
+    * still carries what the job spent.
+    */
+   ```
+
+2. Replace:
+
+   ```js
+    *   log?: (msg: string) => void,
+    *   now?: () => number,
+    * }} o
+    */
+   ```
+
+   with:
+
+   ```js
+    *   log?: (msg: string) => void,
+    *   now?: () => number,
+    *   deliverForMs?: number,
+    *   retryDelaysMs?: number[],
+    * }} o
+    */
+   ```
+
+3. Replace:
+
+   ```js
+     log = () => {},
+     now = Date.now,
+   }) => {
+     /** @type {Map<string, { job: Lease, controller: AbortController, timer: ReturnType<typeof setTimeout> }>} */
+   ```
+
+   with:
+
+   ```js
+     log = () => {},
+     now = Date.now,
+     deliverForMs = 10 * 60_000,
+     retryDelaysMs = [1000, 2000, 5000, 10_000, 30_000],
+   }) => {
+     /** @type {Map<string, { job: Lease, controller: AbortController, timer: ReturnType<typeof setTimeout> }>} */
+   ```
+
+4. Replace:
+
+   ```js
+     const running = new Set();
+
+     /** @param {any} job */
+     const launch = (job) => {
+   ```
+
+   with:
+
+   ```js
+     const running = new Set();
+
+     /**
+      * Send a report, retrying while the broker cannot be reached.
+      * @param {() => Promise<void>} send @param {AbortController} controller
+      */
+     const deliver = async (send, controller) => {
+       const end = now() + deliverForMs;
+       for (let i = 0; ; i += 1) {
+         try {
+           return await send();
+         } catch (error) {
+           const lost = controller.signal.aborted && controller.signal.reason !== 'deadline';
+           if (!(/** @type {any} */ (error)?.retryable) || stopped || lost || now() >= end)
+             throw error;
+           if (i === 0)
+             log(`cannot reach the broker (${/** @type {Error} */ (error).message}); retrying`);
+           await new Promise((r) =>
+             setTimeout(r, retryDelaysMs[Math.min(i, retryDelaysMs.length - 1)]),
+           );
+         }
+       }
+     };
+
+     /** @param {any} job */
+     const launch = (job) => {
+   ```
+
+5. Replace:
+
+   ```js
+       active.set(job.id, { job, controller, timer });
+       const id = /** @type {string} */ (nodeId);
+       const task = (async () => {
+         try {
+           const result = await execute(job, controller.signal);
+           if (controller.signal.aborted && controller.signal.reason !== 'deadline') return;
+           await client.complete(id, job.id, job.epoch, result);
+         } catch (error) {
+           if (controller.signal.aborted && controller.signal.reason !== 'deadline') return;
+           const message = error instanceof Error ? error.message : String(error);
+           log(`job ${job.id} (${job.kind}) failed on this node: ${message}`);
+           await client
+             .fail(id, job.id, job.epoch, message, error?.usage)
+             .catch((e) => log(`could not report: ${e.message}`));
+         } finally {
+           clearTimeout(timer);
+   ```
+
+   with:
+
+   ```js
+       active.set(job.id, { job, controller, timer });
+       const id = /** @type {string} */ (nodeId);
+       const lost = () => controller.signal.aborted && controller.signal.reason !== 'deadline';
+       /** @param {string} message @param {any} usage */
+       const reportFailure = (message, usage) =>
+         deliver(() => client.fail(id, job.id, job.epoch, message, usage), controller).catch((e) =>
+           log(`could not report: ${e.message}`),
+         );
+       const task = (async () => {
+         try {
+           /** @type {any} */
+           let result;
+           try {
+             result = await execute(job, controller.signal);
+           } catch (error) {
+             if (lost()) return;
+             const message = error instanceof Error ? error.message : String(error);
+             log(`job ${job.id} (${job.kind}) failed on this node: ${message}`);
+             await reportFailure(message, /** @type {any} */ (error)?.usage);
+             return;
+           }
+           if (lost()) return;
+           try {
+             await deliver(() => client.complete(id, job.id, job.epoch, result), controller);
+           } catch (error) {
+             const message = /** @type {Error} */ (error).message;
+             log(`could not deliver the result of job ${job.id}: ${message}`);
+             // The broker may never see the result: at least count what it spent.
+             await reportFailure(`could not deliver the result: ${message}`, result?.usage);
+           }
+         } finally {
+           clearTimeout(timer);
+   ```
 
 Create `swarm/remote/node.js`:
 
@@ -2577,16 +3101,20 @@ export const readEnrollments = (home) => {
     .map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')));
 };
 
+/** @param {string} home @param {Enrollment} e */
+const forgetEnrollment = (home, e) => {
+  const key = keyFor(e.url, e.fingerprint);
+  fs.rmSync(path.join(enrollmentsDir(home), `${key}.json`), { force: true });
+  fs.rmSync(path.join(enrollmentsDir(home), `${key}.cert.pem`), { force: true });
+};
+
 /** @param {string} home @param {Enrollment} e @param {string} cert */
 const saveEnrollment = (home, e, cert) => {
   const dir = enrollmentsDir(home);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   // Joining a broker again replaces the earlier enrollment for its URL.
-  for (const old of readEnrollments(home).filter((x) => x.url === e.url)) {
-    const key = keyFor(old.url, old.fingerprint);
-    fs.rmSync(path.join(dir, `${key}.json`), { force: true });
-    fs.rmSync(path.join(dir, `${key}.cert.pem`), { force: true });
-  }
+  for (const old of readEnrollments(home).filter((x) => x.url === e.url))
+    forgetEnrollment(home, old);
   const file = path.join(dir, `${keyFor(e.url, e.fingerprint)}.json`);
   fs.writeFileSync(certFileFor(home, e), cert, { mode: 0o600 });
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(e, null, 2), { mode: 0o600 });
@@ -2600,7 +3128,10 @@ const certOf = (home, e) => fs.readFileSync(certFileFor(home, e), 'utf8');
 /**
  * Join the broker a token names: check the certificate it presents against
  * the token's fingerprint, trade the token for a node credential, save it.
- * @param {{ token: string, home: string, name: string, maxAgentJobs: number, maxVerify: number, runner?: string, opencode?: { url: string | null, headers?: Record<string, string> } }} o
+ * With `replace`, the broker revokes a node already joined under this name
+ * (after its certificate changed, say) and this machine forgets that
+ * node's saved enrollment.
+ * @param {{ token: string, home: string, name: string, maxAgentJobs: number, maxVerify: number, runner?: string, opencode?: { url: string | null, headers?: Record<string, string> }, replace?: boolean }} o
  * @returns {Promise<{ enrollment: Enrollment, file: string }>}
  */
 export const joinBroker = async ({
@@ -2611,6 +3142,7 @@ export const joinBroker = async ({
   maxVerify,
   runner = 'opencode',
   opencode = { url: null },
+  replace = false,
 }) => {
   const payload = readToken(token);
   const url = payload.url.replace(/\/+$/, '');
@@ -2628,6 +3160,7 @@ export const joinBroker = async ({
     maxAgentJobs,
     maxVerify,
     versions: { superswarm: packageVersion(), node: process.version },
+    replace,
   });
   /** @type {Enrollment} */
   const enrollment = {
@@ -2642,6 +3175,15 @@ export const joinBroker = async ({
     opencode: { url: opencode.url ?? null, headers: opencode.headers ?? {} },
     joinedAt: Date.now(),
   };
+  const replaced = new Set(r.replaced ?? []);
+  const dir = enrollmentsDir(home);
+  for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+    if (!f.endsWith('.json')) continue;
+    const old = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+    if (!replaced.has(old.nodeId)) continue;
+    fs.rmSync(path.join(dir, f), { force: true });
+    fs.rmSync(certFileFor(home, old), { force: true });
+  }
   return { enrollment, file: saveEnrollment(home, enrollment, peer.cert) };
 };
 
@@ -2751,6 +3293,8 @@ export const runRemoteNode = async ({
       const { jobId, epoch } = jobOfRef(ref);
       return `${e.url}/git/push/${jobId}/${epoch}/exchange.git`;
     },
+    // Finished work survives a broker restart: keep pushing while it is down.
+    pushRetryMs: 10 * 60_000,
   });
   const runner = runnerFactory({ runner: e.runner, opencode: e.opencode });
   const ctx = {
@@ -2784,16 +3328,16 @@ export const runRemoteNode = async ({
 };
 ```
 
-- [ ] **Step 4: Run the test to verify it passes**
+- [ ] **Step 4: Run the tests to verify they pass**
 
-Run: `node --test tests/swarm/remote-node.test.mjs`
-Expected: PASS. In the fourth test a node joins, implements both tasks over HTTPS with the end-to-end fake runner, and stops when it is revoked.
+Run: `node --test tests/swarm/remote-node.test.mjs tests/swarm/daemon.test.mjs`
+Expected: PASS. In the fourth remote-node test a node joins, implements both tasks over HTTPS with the end-to-end fake runner, and stops when it is revoked.
 
 - [ ] **Step 5: Lint and commit**
 
 ```bash
 npm run lint && npm run format:check
-git add swarm/remote/node.js tests/swarm/remote-node.test.mjs
+git add swarm/remote/node.js swarm/node/daemon.js tests/swarm/remote-node.test.mjs tests/swarm/daemon.test.mjs
 git commit -m "feat(swarm): join a broker and work for it as a remote node"
 ```
 
@@ -3583,11 +4127,11 @@ git commit -m "feat(swarm): show nodes, name them in status, and check enrollmen
 - Produces, used by Tasks 11 and 12:
   - `superswarm invite [--host H] [--port P] [--ttl 24h] [--uses 1] [--json]`: calls `/api/invite` and prints the address, how many nodes may join until when, and the `join` command (or the whole answer with `--json`).
   - `superswarm nodes [--json]` and `superswarm nodes revoke <name>`.
-  - `superswarm join [url] --token T [--name N] [--max-jobs N] [--opencode-url U] [--runner M] [--yes]`, outside any repository: reads the token (and checks `url`, if given, matches it), checks git and that OpenCode answers at the URL (`--opencode-url`, else `swarm.opencode.url`, else `http://127.0.0.1:4096`; skipped for a `--runner` module), prints the broker, the machine profile and what the node will offer, asks `Join? [y/N]` unless `--yes` (and refuses to ask without a terminal), joins, then works in the foreground.
+  - `superswarm join [url] --token T [--name N] [--max-jobs N] [--opencode-url U] [--runner M] [--replace] [--yes]`, outside any repository: reads the token (and checks `url`, if given, matches it), checks git and that OpenCode answers at the URL (`--opencode-url`, else `swarm.opencode.url`, else `http://127.0.0.1:4096`; skipped for a `--runner` module), prints the broker, the machine profile and what the node will offer, asks `Join? [y/N]` unless `--yes` (and refuses to ask without a terminal), joins, then works in the foreground. `--replace` takes the place of a node already joined under the name (after the broker's certificate changed).
   - `superswarm node [--broker URL]`: works for the broker this machine joined (`--broker` picks one when there are several).
-  - A working node stops on SIGINT or SIGTERM, prints why it stopped, and exits 0 when stopped and 1 when the broker shut it out. Repeated identical log lines are printed once.
+  - A working node stops on SIGINT or SIGTERM, prints why it stopped, and exits 0 when stopped and 1 when the broker shut it out. Repeated identical log lines are printed once. The keep-alive timer and signal handlers are removed however the node ends, including when it fails to start (a missing saved certificate, say), so the command exits instead of hanging.
   - `duration(value) → ms`, exported: `90s`, `30m`, `24h`, `7d`, a bare number as hours.
-  - New value flags `host`, `port`, `ttl`, `uses`, `token`, `name`, `max-jobs`, `opencode-url`, `runner`, `broker`; new boolean flag `yes`.
+  - New value flags `host`, `port`, `ttl`, `uses`, `token`, `name`, `max-jobs`, `opencode-url`, `runner`, `broker`; new boolean flags `yes` and `replace`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -3630,6 +4174,31 @@ Edit `tests/swarm/cli.test.mjs`:
      const revoke = await cli(['nodes', 'revoke', 'ghost']);
      assert.equal(revoke.code, 1);
      assert.match(revoke.stderr, /no remote node ghost to revoke/);
+   });
+
+   test('a node whose saved certificate is missing reports it and exits', async () => {
+     const { cli, env } = await cliRepo({ plan: PLAN });
+     const dir = path.join(env.SUPERSWARM_HOME, 'enrollments');
+     fs.mkdirSync(dir, { recursive: true });
+     fs.writeFileSync(
+       path.join(dir, 'gone.json'),
+       JSON.stringify({
+         url: 'https://127.0.0.1:1',
+         fingerprint: 'AA',
+         nodeId: 'node_000000000000',
+         credential: 'x',
+         name: 'n',
+         maxAgentJobs: 1,
+         maxVerify: 1,
+         runner: 'opencode',
+         opencode: { url: 'http://127.0.0.1:1', headers: {} },
+         joinedAt: 0,
+       }),
+     );
+     const started = Date.now();
+     const r = await cli(['node']);
+     assert.equal(r.code, 1);
+     assert.ok(Date.now() - started < 20_000, 'did not hang');
    });
    ```
 
@@ -3688,7 +4257,7 @@ const USAGE = `  superswarm start <plan.md> [--budget-usd N] [--budget-tokens N]
                                 a join token for a remote node, and the command to run there
   superswarm nodes [revoke <name>]
                                 list the broker's nodes, or revoke a remote one
-  superswarm join [url] --token T [--name N] [--max-jobs N] [--opencode-url U] [--yes]
+  superswarm join [url] --token T [--name N] [--max-jobs N] [--opencode-url U] [--replace] [--yes]
                                 on a remote machine: join a broker, then work for it
   superswarm node [--broker url]
                                 on a remote machine: work for the broker it joined
@@ -3711,7 +4280,7 @@ const VALUE_FLAGS = [
   'runner',
   'broker',
 ];
-const BOOLEAN_FLAGS = ['json', 'all', 'help', 'yes'];
+const BOOLEAN_FLAGS = ['json', 'all', 'help', 'yes', 'replace'];
 
 /** @param {string[]} argv */
 const parseArgs = (argv) => {
@@ -3811,16 +4380,23 @@ const runNodeForeground = async (enrollment, home) => {
   const stop = () => controller.abort();
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
-  const node = await runRemoteNode({
-    enrollment,
-    home,
-    runnerFactory,
-    log,
-    signal: controller.signal,
-  });
-  const reason = await node.done.finally(() => clearInterval(keepAlive));
-  log(`node ${enrollment.name} stopped: ${reason}`);
-  return reason === 'stopped' ? 0 : 1;
+  try {
+    const node = await runRemoteNode({
+      enrollment,
+      home,
+      runnerFactory,
+      log,
+      signal: controller.signal,
+    });
+    const reason = await node.done;
+    log(`node ${enrollment.name} stopped: ${reason}`);
+    return reason === 'stopped' ? 0 : 1;
+  } finally {
+    // Also when the node fails to start, so the error ends the process.
+    clearInterval(keepAlive);
+    process.off('SIGTERM', stop);
+    process.off('SIGINT', stop);
+  }
 };
 
 /**
@@ -3893,6 +4469,7 @@ const joinCommand = async (urlArg, flags) => {
     maxVerify: profile.suggestedVerify,
     runner,
     opencode,
+    replace: flags.replace === true,
   });
   console.log(`joined as ${name}; credentials saved in ${file}`);
   console.log('Working now. Stop with Ctrl-C; start again later with: superswarm node');
@@ -4767,7 +5344,12 @@ Edit `docs/swarm.md`:
      The join token carries the certificate's SHA-256 fingerprint and the node
      pins it: a node refuses a broker that presents any other certificate.
      If you invite on a new address, the broker makes a new certificate and
-     nodes that joined before must join again.
+     nodes that joined before stop with a certificate mismatch. Make a new
+     invite and, on each node, run `superswarm join --token <new> --replace`:
+     the broker revokes the node's old entry (its jobs go back to the queue)
+     and the node forgets the old enrollment. Without `--replace` the join is
+     refused because the name is taken; `superswarm nodes revoke <name>` on
+     the broker first works too.
    - A join token is signed by the broker and expires (`--ttl`); the broker
      counts its uses. Joining trades it for a random per-node credential, which
      the broker stores only as a hash.
