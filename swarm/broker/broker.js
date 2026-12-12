@@ -31,6 +31,18 @@ import { createWorkspace, repoKeyFor } from '../node/workspace.js';
 import { runJob } from '../node/jobs.js';
 import { createIntegrator } from './integrator.js';
 import { ensureSwarmDir, homeDir, packageVersion } from '../paths.js';
+import { startRemoteServer } from '../remote/server.js';
+import { ensureCert } from '../remote/tls.js';
+import { ensureSecret, signToken } from '../remote/tokens.js';
+import { DEFAULT_PORT } from '../remote/protocol.js';
+
+/** This machine's first non-loopback IPv4 address, or 127.0.0.1. */
+export const defaultHost = () => {
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal) return a.address;
+  }
+  return '127.0.0.1';
+};
 
 /**
  * Remove `*.lock` files a killed git process left in a repository's
@@ -165,6 +177,102 @@ export const createBroker = async ({
       log,
     });
     await daemon.start();
+  };
+
+  /** The job settings a remote node gets at register: the repository's, not its own. */
+  const jobSettings = () => ({
+    verify: swarm.verify,
+    setup: swarm.setup,
+    setupCache: swarm.setupCache,
+    setupKeyFiles: swarm.setupKeyFiles,
+    protected: swarm.protected,
+    maxChangedFiles: swarm.maxChangedFiles,
+    gateRetries: swarm.gateRetries,
+    planRounds: swarm.planRounds,
+    agentsPrefix: settings.agents?.prefix ?? '',
+    heartbeatMs: swarm.heartbeatMs,
+  });
+
+  const remoteFile = path.join(swarmDir, 'remote.json');
+  /** @type {{ host: string, port: number, close: () => Promise<void>, fingerprint: string } | null} */
+  let remote = null;
+  /** Listen for remote nodes on `host:port`, replacing any earlier listener. @param {string} host @param {number} port */
+  const listenRemote = async (host, port) => {
+    if (remote && remote.host === host && remote.port === port) return remote;
+    const tlsFiles = ensureCert(swarmDir, [host]);
+    if (tlsFiles.created && remote)
+      log('the broker certificate changed (new host): nodes that joined before must join again');
+    await remote?.close();
+    remote = null;
+    const started = await startRemoteServer({
+      scheduler,
+      store,
+      exchange,
+      swarmDir,
+      cert: tlsFiles.cert,
+      key: tlsFiles.key,
+      secret: ensureSecret(swarmDir),
+      host,
+      port,
+      version: packageVersion(),
+      jobSettings,
+      onChange: () => onChange(),
+      log,
+      now,
+    });
+    remote = { host, port: started.port, close: started.close, fingerprint: tlsFiles.fingerprint };
+    fs.writeFileSync(`${remoteFile}.tmp`, JSON.stringify({ host, port: started.port }));
+    fs.renameSync(`${remoteFile}.tmp`, remoteFile);
+    log(`listening for remote nodes on https://${host}:${started.port}`);
+    return remote;
+  };
+  /** The saved node address, or null when absent or unreadable. */
+  const savedRemote = () => {
+    try {
+      const saved = JSON.parse(fs.readFileSync(remoteFile, 'utf8'));
+      return typeof saved?.host === 'string' && Number.isInteger(saved.port) ? saved : null;
+    } catch (error) {
+      if (/** @type {any} */ (error).code !== 'ENOENT')
+        log(`ignoring an unreadable ${remoteFile}: ${/** @type {any} */ (error).message}`);
+      return null;
+    }
+  };
+  const saved0 = savedRemote();
+  if (saved0)
+    await listenRemote(saved0.host, saved0.port).catch((error) =>
+      log(`not listening for remote nodes: ${error.message}`),
+    );
+
+  /**
+   * A join token for remote nodes, listening first if needed.
+   * @param {{ host?: string | null, port?: number | null, ttlMs?: number, uses?: number }} o
+   */
+  const invite = async ({ host, port, ttlMs = 24 * 3_600_000, uses = 1 }) => {
+    checkAmounts({ ttlMs, uses }, '');
+    if (!Number.isInteger(uses) || uses < 1)
+      throw Object.assign(new Error('uses must be a whole number of at least 1'), { status: 400 });
+    const saved = remote ?? savedRemote();
+    const r = await listenRemote(
+      host || saved?.host || defaultHost(),
+      port ?? saved?.port ?? DEFAULT_PORT,
+    );
+    const { id, expiresAt } = scheduler.createInvite({ ttlMs, uses });
+    const url = `https://${r.host.includes(':') ? `[${r.host}]` : r.host}:${r.port}`;
+    const token = signToken(ensureSecret(swarmDir), {
+      v: 1,
+      id,
+      url,
+      fp: r.fingerprint,
+      exp: expiresAt,
+    });
+    return {
+      url,
+      fingerprint: r.fingerprint,
+      expiresAt,
+      uses,
+      token,
+      command: `npx github:taylorelley/superswarm join ${url} --token ${token}`,
+    };
   };
 
   const executing = () =>
@@ -323,7 +431,7 @@ export const createBroker = async ({
     startRun,
     status: () => ({
       runs: scheduler.status(),
-      nodes: store.all('SELECT id, name, status, max_agent_jobs, last_seen_at FROM nodes'),
+      nodes: scheduler.listNodes(),
       activeJobs: daemon?.activeCount() ?? 0,
     }),
     /** One run's status, however old. @param {string} runId */
@@ -395,10 +503,24 @@ export const createBroker = async ({
       await publishStack({ repoRoot, exchange, runId: id, layers });
       return { runId: id, status: run.status, base: run.base_ref ?? run.base_sha, layers };
     },
+    invite,
+    nodes: () => scheduler.listNodes(),
+    /** @param {string} idOrName */
+    revoke: (idOrName) => {
+      const r = scheduler.revokeNode(idOrName);
+      if (!r.revoked.length)
+        throw Object.assign(new Error(`no remote node ${idOrName} to revoke`), { status: 404 });
+      onChange();
+      return r;
+    },
+    /** Where remote nodes connect, or null before the first invite. */
+    remote: () =>
+      remote ? { host: remote.host, port: remote.port, fingerprint: remote.fingerprint } : null,
     /** Let the merge queue drain (tests). */
     settle: () => integrator.idle(),
     stop: async () => {
       clearInterval(timer);
+      await remote?.close();
       await daemon?.stop();
       await integrator.idle();
       store.close();

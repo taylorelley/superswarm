@@ -95,3 +95,54 @@ test('budget flags take --flag=value, and unknown or empty flags fail closed', a
   const status = JSON.parse((await cli(['status', '--json'])).stdout);
   assert.equal(status.runs[0].budget.usd, 0.5);
 });
+
+test('invite and join flags are checked before anything runs', async (t) => {
+  const { duration } = await import('../../swarm/cli-main.js');
+  assert.equal(duration('90s'), 90_000);
+  assert.equal(duration('30m'), 1_800_000);
+  assert.equal(duration('24h'), 86_400_000);
+  assert.equal(duration('2'), 7_200_000);
+  assert.equal(duration('7d'), 604_800_000);
+  assert.throws(() => duration('soon'), /--ttl needs a duration/);
+  assert.throws(() => duration('0h'), /--ttl needs a duration/);
+  const { cli } = await cliRepo({ plan: PLAN });
+  t.after(() => cli(['stop']));
+  const uses = await cli(['invite', '--uses', '0']);
+  assert.equal(uses.code, 1);
+  assert.match(uses.stderr, /--uses needs a whole number of at least 1/);
+  const noToken = await cli(['join', 'https://127.0.0.1:1']);
+  assert.equal(noToken.code, 1);
+  assert.match(noToken.stderr, /usage: superswarm join/);
+  const badToken = await cli(['join', '--token', 'abc']);
+  assert.match(badToken.stderr, /not a superswarm join token/);
+  const none = await cli(['node']);
+  assert.match(none.stderr, /has not joined a broker/);
+  const revoke = await cli(['nodes', 'revoke', 'ghost']);
+  assert.equal(revoke.code, 1);
+  assert.match(revoke.stderr, /no remote node ghost to revoke/);
+});
+
+test('a node whose saved certificate is missing reports it and exits', async () => {
+  const { cli, env } = await cliRepo({ plan: PLAN });
+  const dir = path.join(env.SUPERSWARM_HOME, 'enrollments');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'gone.json'),
+    JSON.stringify({
+      url: 'https://127.0.0.1:1',
+      fingerprint: 'AA',
+      nodeId: 'node_000000000000',
+      credential: 'x',
+      name: 'n',
+      maxAgentJobs: 1,
+      maxVerify: 1,
+      runner: 'opencode',
+      opencode: { url: 'http://127.0.0.1:1', headers: {} },
+      joinedAt: 0,
+    }),
+  );
+  const started = Date.now();
+  const r = await cli(['node']);
+  assert.equal(r.code, 1);
+  assert.ok(Date.now() - started < 20_000, 'did not hang');
+});

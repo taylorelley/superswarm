@@ -7,7 +7,7 @@
  * later version is a list of `ALTER TABLE` statements in `MIGRATIONS`.
  */
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -180,5 +180,17 @@ export const MIGRATIONS = /** @type {Record<number, string[]>} */ ({
                         WHERE entity = 'EPIC' AND entity_id = epics.id AND type = 'INTEGRATED'
                         ORDER BY seq DESC LIMIT 1)
      WHERE status = 'INTEGRATED' AND run_sha IS NULL`,
+  ],
+  3: [
+    // Remote nodes: when each joined (nodes.credential_hash is in version 1),
+    // and the invites join tokens are checked against.
+    'ALTER TABLE nodes ADD COLUMN joined_at INTEGER',
+    `CREATE TABLE IF NOT EXISTS invites (
+         id TEXT PRIMARY KEY,
+         expires_at INTEGER NOT NULL,
+         max_uses INTEGER NOT NULL,
+         used INTEGER NOT NULL DEFAULT 0,
+         created_at INTEGER NOT NULL
+       )`,
   ],
 });

@@ -7,13 +7,14 @@ task is reviewed, approved work merges one task at a time onto a run branch,
 and the run carries on through OpenCode or broker restarts. The result is a
 branch, `swarm/<run>`, in your repository.
 
-Status: **phase 2**. One machine (the built-in local node), OpenCode only. A
-flat plan runs as one epic; a **run plan** runs several epics against shared
-contracts, each planned by its lead, and finishes as one stacked branch per
-epic. Escalations go to the lead before a human, runs have budgets, and the
-sidebar panel has a Swarm section. Remote nodes are phase 3 (see the design
-spec, `docs/specs/2026-12-09-superswarm-design.md`). Claude Code is not
-supported.
+Status: **phase 3**. A flat plan runs as one epic; a **run plan** runs
+several epics against shared contracts, each planned by its lead, and
+finishes as one stacked branch per epic. Escalations go to the lead before a
+human, runs have budgets, and the sidebar panel has a Swarm section. Besides
+the built-in local node, **remote nodes** (other machines you control) can
+join a broker and take jobs (see [Remote nodes](#remote-nodes)). OpenCode
+only; Claude Code is not supported. What comes next is in the design spec,
+`docs/specs/2026-12-09-superswarm-design.md`.
 
 ## Requirements
 
@@ -21,6 +22,8 @@ supported.
 - git 2.38 or later.
 - A running OpenCode server with superswarm installed as its plugin, so the
   superagent roster (`implementer`, `task-reviewer`, …) exists there.
+- For remote nodes only: `openssl` on the broker's machine (it makes the
+  broker's certificate once), and the same requirements on each node.
 
 `superswarm doctor` (or `/swarm doctor` in OpenCode) checks all of these.
 
@@ -220,6 +223,105 @@ branches are never touched.
 A run pauses itself when only escalations are left; `status` names each one
 and the `retry` command for it.
 
+## Remote nodes
+
+Other machines you control can work for a broker: each is a **remote node**
+that leases jobs over HTTPS, clones from the broker, and pushes each result
+back. The broker's machine keeps the blackboard, the merge queue and your
+repository; nothing else needs to be shared.
+
+**On the broker's machine**, in the repository:
+
+```bash
+superswarm invite --host 100.64.0.12 --ttl 24h --uses 1
+```
+
+The broker starts listening on that address (port 7420 unless `--port`;
+`--host` defaults to this machine's first non-loopback IPv4 address) and
+prints a one-line command with a **join token**. The token is a credential:
+send it to yourself, not to a chat. `/swarm` will not make one, for that
+reason. `--uses N` lets N machines join with the same token.
+
+**On the remote machine**, with Node 22.13+, git 2.38+ and an OpenCode
+server running (`opencode serve --port 4096`, with superswarm as its plugin):
+
+```bash
+npx github:taylorelley/superswarm join https://100.64.0.12:7420 --token <token>
+```
+
+`join` checks git and OpenCode (it never installs anything), shows what it
+found (CPUs, memory, the agent-job slots it will offer) and asks before
+joining. Flags: `--name` (default: the hostname), `--max-jobs N`,
+`--opencode-url URL` (default: `swarm.opencode.url` from this machine's
+`superagent.json`, else `http://127.0.0.1:4096`), `--yes` to skip the
+question. It then works in the foreground until Ctrl-C. Later,
+`superswarm node` starts it again with the saved credential. Keeping a node
+running across reboots (`--daemon`) is not built yet.
+
+**What a node gets.** The repository's swarm settings (`verify`, `setup`,
+`setupCache`, `protected`, …) come from the broker; the node's own
+`superagent.json` only supplies its OpenCode server. Jobs run commands on
+the node as the user who ran `join`, like the local node does (see
+[Headless permissions](#headless-permissions)).
+
+**Managing nodes**, on the broker's machine:
+
+```bash
+superswarm nodes              # every node: status, running jobs, version
+superswarm nodes revoke <name>
+```
+
+Revoking takes effect at the node's next request: it can no longer fetch,
+push or lease, its jobs go back to the queue, and the node process stops.
+
+**How it is secured.**
+
+- The broker serves nodes over TLS only, with a self-signed certificate.
+  The join token carries the certificate's SHA-256 fingerprint and the node
+  pins it: a node refuses a broker that presents any other certificate.
+  If you invite on a new address, the broker makes a new certificate and
+  nodes that joined before stop with a certificate mismatch. Make a new
+  invite and, on each node, run `superswarm join --token <new> --replace`:
+  the broker revokes the node's old entry (its jobs go back to the queue)
+  and the node forgets the old enrollment. Without `--replace` the join is
+  refused because the name is taken; `superswarm nodes revoke <name>` on
+  the broker first works too.
+- A join token is signed by the broker and expires (`--ttl`); the broker
+  counts its uses. Joining trades it for a random per-node credential, which
+  the broker stores only as a hash.
+- Git runs through `git http-backend` against the broker's exchange repo
+  only. Any enrolled node can fetch. A push goes to a URL naming one job and
+  lease epoch; the broker refuses it unless that node holds that lease, and
+  a hook refuses any ref but that job's upload ref (deletes included). A
+  node never writes a job's result ref: the broker creates it when it
+  accepts the result, in the same transaction that checks the lease, and
+  never moves it. A node cut off long enough to lose its lease finds its
+  late push and result refused, and the job has already been run
+  elsewhere; a push that was already arriving when the lease was lost can
+  change only its own upload ref, which nothing reads. Upload refs are
+  deleted when the job's result is accepted; those of a result that was
+  refused, or of a job that failed or lost its lease, are left behind as
+  scratch.
+- Isolation is per node, not per job: agents running on one node share its
+  credential, so an agent could act on another job that node holds. The
+  merge queue's re-check below still applies, and this is within the
+  "machines you control" model.
+- What a node reports is not trusted for merging: the merge queue, on the
+  broker's machine, re-runs the scope check and the checks before anything
+  lands.
+- The broker and its nodes check each other's protocol version. A node
+  whose protocol version differs from the broker's is refused (HTTP 426),
+  and its error (and `superswarm doctor` on the node) prints the command
+  that runs a matching version. A node on a different release with the same
+  protocol version works as usual.
+
+**Restarts.** The broker keeps its address in `.swarm/remote.json` and
+listens there again when it next starts. Jobs a remote node holds get
+`swarm.restartGraceMs` (120 s) to report back before they are requeued, so a
+broker restart does not throw away their work. A node keeps retrying while
+the broker is down; remember the broker exits after `swarm.idleExitMinutes`
+with no run executing, and `superswarm status` starts it again.
+
 ## Where state lives
 
 | Path | What |
@@ -229,7 +331,9 @@ and the `retry` command for it.
 | `.swarm/integration/` | Merge-queue worktrees. |
 | `.swarm/broker.json`, `broker.lock`, `broker.log` | The running broker's port and token (mode 0600), its pid, its log. |
 | `.swarm/panel.json` | A summary of the latest run, for the sidebar panel's Swarm section. |
-| `~/.superswarm/` (`swarm.home`, `$SUPERSWARM_HOME`) | The node's partial-clone cache, job worktrees and setup cache. |
+| `.swarm/secret`, `.swarm/tls/` | The key join tokens are signed with, and the broker's certificate and key (mode 0600). |
+| `.swarm/remote.json`, `.swarm/hooks/` | Where remote nodes connect; the hook that limits their pushes. |
+| `~/.superswarm/` (`swarm.home`, `$SUPERSWARM_HOME`) | The node's partial-clone cache, job worktrees and setup cache. On a remote node, also `enrollments/`: its credential and the broker's pinned certificate (mode 0600). |
 
 `.swarm/` ignores itself. Delete it to forget every run (stop the broker
 first).
@@ -286,11 +390,20 @@ user you are comfortable giving that to.
   run, or `retry` the epic to let the lead try again.
 - **A task says `(the lead is ruling)`**: an `ADJUDICATE` job is queued or
   running; it is not waiting for you yet.
+- **`join` says the broker presented another certificate**: the broker made
+  a new one (it was invited on a new address), or something is intercepting
+  the connection. Ask for a new invite; do not work around it.
+- **A remote node cannot reach the broker**: check the address and port
+  from another machine, and that no proxy sits in between (set `NO_PROXY`
+  to the broker's address if `HTTPS_PROXY` is set on the node).
+- **A remote node says it must be upgraded**: run the command it prints on
+  the node; the broker and node must speak the same protocol.
 
 ## Verified against
 
 Not yet checked against a real OpenCode server (phase 1 Task 18 and phase 2
-Task 13 hold the manual checks). The runner follows
+Task 13 hold the manual checks), nor with remote nodes on real separate
+machines (phase 3 Task 13). The runner follows
 OpenCode's published OpenAPI document (`https://opencode.ai/docs/openapi.json`,
 read on 2026-12-09), and its tests run against a fake server built from
 that document.

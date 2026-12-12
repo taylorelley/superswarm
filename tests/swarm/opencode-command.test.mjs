@@ -35,6 +35,12 @@ test('/swarm runs the CLI and wraps its output', async () => {
   const refused = await swarmReport('rm -rf', { projectDir: '/p', run });
   assert.match(refused, /not a swarm command/);
   assert.equal(calls.length, 2);
+  await swarmReport('nodes revoke box', { projectDir: '/p', run });
+  assert.deepEqual(calls[2].args, ['nodes', 'revoke', 'box']);
+  const invite = await swarmReport('invite --uses 2', { projectDir: '/p', run });
+  assert.match(invite, /join token is a credential/);
+  assert.match(invite, /`superswarm invite` in a terminal/);
+  assert.equal(calls.length, 3, 'no token is made through /swarm');
 });
 
 test('expandCommand routes /swarm and a real CLI call works', async () => {

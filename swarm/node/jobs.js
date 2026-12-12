@@ -160,7 +160,7 @@ const runWriteJob = async (job, ctx, signal) => {
     let ref = null;
     if (head !== input.startSha) {
       ref = jobRef(job.runId, job.id, job.epoch);
-      await ctx.workspace.push(dir, ref);
+      await ctx.workspace.push(dir, ref, { signal });
     }
     return { sessionID, headSha: ref ? head : null, ref, usage, ...fields };
   };

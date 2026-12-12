@@ -3,6 +3,10 @@
  * A node's main loop: lease jobs up to its capacity, run each with a
  * deadline, renew leases on a heartbeat, and report results. A job whose
  * lease the broker no longer recognises is aborted and its result dropped.
+ * A report the broker could not be reached for (an error marked
+ * `retryable`) is retried for up to `deliverForMs` while the job is still
+ * this node's; a result that never arrives is reported as a failure that
+ * still carries what the job spent.
  */
 
 /**
@@ -16,6 +20,8 @@
  *   execute: (job: any, signal: AbortSignal) => Promise<any>,
  *   log?: (msg: string) => void,
  *   now?: () => number,
+ *   deliverForMs?: number,
+ *   retryDelaysMs?: number[],
  * }} o
  */
 export const createNodeDaemon = ({
@@ -27,12 +33,16 @@ export const createNodeDaemon = ({
   execute,
   log = () => {},
   now = Date.now,
+  deliverForMs = 10 * 60_000,
+  retryDelaysMs = [1000, 2000, 5000, 10_000, 30_000],
 }) => {
   /** @type {Map<string, { job: Lease, controller: AbortController, timer: ReturnType<typeof setTimeout> }>} */
   const active = new Map();
   /** @type {string | null} */
   let nodeId = null;
   let stopped = false;
+  /** Aborted by stop(), so a backoff sleep ends at once. */
+  const stopping = new AbortController();
   let polling = false;
   let again = false;
   /** @type {ReturnType<typeof setInterval> | null} */
@@ -41,6 +51,52 @@ export const createNodeDaemon = ({
   let beatTimer = null;
   /** @type {Set<Promise<void>>} */
   const running = new Set();
+
+  /**
+   * Wait `ms`, or less if the node stops or the job's lease is lost first.
+   * @param {number} ms @param {AbortController} controller
+   */
+  const backoff = (ms, controller) =>
+    new Promise((resolve) => {
+      const timer = setTimeout(done, ms);
+      /** @type {(() => void)} */
+      function done() {
+        clearTimeout(timer);
+        stopping.signal.removeEventListener('abort', done);
+        controller.signal.removeEventListener('abort', onAbort);
+        resolve(undefined);
+      }
+      const onAbort = () => {
+        if (controller.signal.reason !== 'deadline') done();
+      };
+      stopping.signal.addEventListener('abort', done);
+      controller.signal.addEventListener('abort', onAbort);
+    });
+
+  /**
+   * Send a report, retrying while the broker cannot be reached.
+   * @param {() => Promise<void>} send @param {AbortController} controller
+   */
+  const deliver = async (send, controller) => {
+    const end = now() + deliverForMs;
+    const lost = () => controller.signal.aborted && controller.signal.reason !== 'deadline';
+    for (let i = 0; ; i += 1) {
+      try {
+        return await send();
+      } catch (error) {
+        if (!(/** @type {any} */ (error)?.retryable) || stopped || lost() || now() >= end)
+          throw error;
+        if (i === 0)
+          log(`cannot reach the broker (${/** @type {Error} */ (error).message}); retrying`);
+        await backoff(
+          Math.min(retryDelaysMs[Math.min(i, retryDelaysMs.length - 1)], end - now()),
+          controller,
+        );
+        // Do not send again for a node that stopped, a lease that is gone, or a spent budget.
+        if (stopped || lost() || now() >= end) throw error;
+      }
+    }
+  };
 
   /** @param {any} job */
   const launch = (job) => {
@@ -51,18 +107,36 @@ export const createNodeDaemon = ({
     );
     active.set(job.id, { job, controller, timer });
     const id = /** @type {string} */ (nodeId);
+    const lost = () => controller.signal.aborted && controller.signal.reason !== 'deadline';
+    /** @param {string} message @param {any} usage */
+    const reportFailure = (message, usage) =>
+      deliver(() => client.fail(id, job.id, job.epoch, message, usage), controller).catch((e) =>
+        log(`could not report: ${e.message}`),
+      );
     const task = (async () => {
       try {
-        const result = await execute(job, controller.signal);
-        if (controller.signal.aborted && controller.signal.reason !== 'deadline') return;
-        await client.complete(id, job.id, job.epoch, result);
-      } catch (error) {
-        if (controller.signal.aborted && controller.signal.reason !== 'deadline') return;
-        const message = error instanceof Error ? error.message : String(error);
-        log(`job ${job.id} (${job.kind}) failed on this node: ${message}`);
-        await client
-          .fail(id, job.id, job.epoch, message, error?.usage)
-          .catch((e) => log(`could not report: ${e.message}`));
+        /** @type {any} */
+        let result;
+        try {
+          result = await execute(job, controller.signal);
+        } catch (error) {
+          if (lost()) return;
+          const message = error instanceof Error ? error.message : String(error);
+          log(`job ${job.id} (${job.kind}) failed on this node: ${message}`);
+          await reportFailure(message, /** @type {any} */ (error)?.usage);
+          return;
+        }
+        if (lost()) return;
+        try {
+          await deliver(() => client.complete(id, job.id, job.epoch, result), controller);
+        } catch (error) {
+          const message = /** @type {Error} */ (error).message;
+          // Stopped, or the lease was lost meanwhile: the broker owns the job again.
+          if (lost() || stopped) return;
+          log(`could not deliver the result of job ${job.id}: ${message}`);
+          // The broker may never see the result: at least count what it spent.
+          await reportFailure(`could not deliver the result: ${message}`, result?.usage);
+        }
       } finally {
         clearTimeout(timer);
         active.delete(job.id);
@@ -89,6 +163,8 @@ export const createNodeDaemon = ({
         const free = maxAgentJobs - active.size;
         if (free <= 0) break;
         const jobs = await client.lease(nodeId, free);
+        // Stopped while the request was out: the broker's lease expiry recovers these.
+        if (stopped) break;
         for (const job of jobs) launch(job);
       } while (again && !stopped);
     } catch (error) {
@@ -131,6 +207,7 @@ export const createNodeDaemon = ({
     /** Stop leasing, abort running jobs without reporting them, and wait for them to unwind. */
     stop: async () => {
       stopped = true;
+      stopping.abort();
       if (pollTimer) clearInterval(pollTimer);
       if (beatTimer) clearInterval(beatTimer);
       for (const { controller } of active.values()) controller.abort('stopped');

@@ -6,7 +6,10 @@
  *
  *   /swarm                 status of the latest run
  *   /swarm start <plan>    start a run
- *   /swarm pause|resume|cancel|sync|retry|rulings|stack|stop|doctor ...
+ *   /swarm pause|resume|cancel|sync|retry|rulings|stack|stop|doctor|nodes ...
+ *
+ * Not `invite`: its join token is a credential, and this command's output
+ * goes into the session. The human runs `superswarm invite` in a terminal.
  */
 import { execFile } from 'child_process';
 import path from 'path';
@@ -25,6 +28,7 @@ const ALLOWED = new Set([
   'stack',
   'stop',
   'doctor',
+  'nodes',
 ]);
 
 /** @returns {Promise<{ code: number, output: string }>} */
@@ -54,6 +58,14 @@ export const swarmReport = async (args, { projectDir, run = runSwarmCli }) => {
     .split(/\s+/)
     .filter(Boolean);
   const [command = 'status', ...rest] = words;
+  if (command === 'invite') {
+    return [
+      'A join token is a credential, so `/swarm` does not make one: it would land in this conversation.',
+      'Your human partner runs `superswarm invite` in a terminal in this project; see docs/swarm.md, "Remote nodes".',
+      '',
+      'Tell your human partner this and stop. Do not take any other action.',
+    ].join('\n');
+  }
   if (!ALLOWED.has(command)) {
     return [
       `\`/swarm ${command}\` is not a swarm command. Use one of: ${[...ALLOWED].join(', ')}.`,

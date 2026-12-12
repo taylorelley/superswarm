@@ -2,7 +2,14 @@
 /** `superswarm doctor`: check what a swarm run needs, one line per check. */
 import { execFileSync } from 'node:child_process';
 import { createOpenCodeRunner } from './node/runner-opencode.js';
+import fs from 'node:fs';
+import path from 'node:path';
 import { runningBroker } from './broker/process.js';
+import { hasOpenssl } from './remote/tls.js';
+import { readEnrollments, certFileFor } from './remote/node.js';
+import { createRemoteClient } from './remote/client.js';
+import { PROTOCOL, upgradeCommand } from './remote/protocol.js';
+import { homeDir } from './paths.js';
 
 const ROSTER = ['implementer', 'implementer-deep', 'task-reviewer', 're-reviewer', 'code-reviewer'];
 
@@ -14,6 +21,38 @@ const atLeast = (a, b) => {
     if ((a[i] ?? 0) !== b[i]) return (a[i] ?? 0) > b[i];
   }
   return true;
+};
+
+/**
+ * One line per broker this machine joined as a remote node: reachable,
+ * same certificate, same protocol (or the command that upgrades).
+ * @param {string} home
+ */
+export const enrollmentChecks = async (home) => {
+  const checks = [];
+  for (const e of readEnrollments(home)) {
+    const name = `node ${e.name}`;
+    try {
+      const cert = fs.readFileSync(certFileFor(home, e), 'utf8');
+      const hello = await createRemoteClient({
+        url: e.url,
+        cert,
+        fingerprint: e.fingerprint,
+      }).hello();
+      checks.push(
+        hello.protocol === PROTOCOL
+          ? { name, ok: true, detail: `${e.url}: broker superswarm ${hello.version}` }
+          : {
+              name,
+              ok: false,
+              detail: `${e.url} runs superswarm ${hello.version} (protocol ${hello.protocol}); upgrade this node: ${upgradeCommand(hello.version)}`,
+            },
+      );
+    } catch (error) {
+      checks.push({ name, ok: false, detail: `${e.url}: ${/** @type {Error} */ (error).message}` });
+    }
+  }
+  return checks;
 };
 
 /**
@@ -77,6 +116,18 @@ export const runDoctor = async ({ repoRoot, settings }) => {
       add('opencode', false, `${swarm.opencode.url}: ${/** @type {Error} */ (error).message}`);
     }
   }
+  if (repoRoot) {
+    const remote = fs.existsSync(path.join(repoRoot, '.swarm', 'remote.json'));
+    const openssl = hasOpenssl();
+    add(
+      'openssl',
+      openssl || !remote,
+      openssl
+        ? 'present (makes the certificate remote nodes pin)'
+        : 'not on PATH: `superswarm invite` needs it to make the broker certificate',
+    );
+  }
+  checks.push(...(await enrollmentChecks(homeDir(swarm))));
   if (repoRoot) {
     const info = await runningBroker(repoRoot);
     add(

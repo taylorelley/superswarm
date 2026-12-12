@@ -153,3 +153,131 @@ test('stop aborts running jobs without reporting them', async () => {
   assert.equal(results.length, 0);
   assert.equal(jobStatus()[0].status, 'LEASED', 'left for the reaper or restart recovery');
 });
+
+const unreachable = () => Object.assign(new Error('cannot reach the broker'), { retryable: true });
+
+test('a result the broker cannot be reached for is retried until it is delivered', async () => {
+  const { client, jobStatus } = setup(1);
+  let downFor = 3;
+  const flaky = {
+    ...client,
+    complete: async (...a) => {
+      if (downFor-- > 0) throw unreachable();
+      return client.complete(...a);
+    },
+  };
+  const daemon = daemonFor(flaky, async () => ({ outcome: 'done' }), { retryDelaysMs: [5] });
+  await daemon.start();
+  await until(() => jobStatus()[0].status === 'DONE');
+  assert.equal(jobStatus()[0].infra_retries, 0, 'not re-run');
+  await daemon.stop();
+});
+
+test('a result that cannot be delivered still reports what the job spent', async () => {
+  const { client, store } = setup(1);
+  const refusing = {
+    ...client,
+    complete: async () => {
+      throw Object.assign(new Error('refused'), { status: 400 });
+    },
+  };
+  const usage = { model: 'm', inputTokens: 7, outputTokens: 3, costUsd: 0.5 };
+  const daemon = daemonFor(refusing, async () => ({ outcome: 'done', usage }));
+  await daemon.start();
+  await until(() => store.get('SELECT spent_micros FROM runs').spent_micros >= 500000);
+  await daemon.stop();
+});
+
+test('a delivery that fails after the node was stopped does not report a failure', async () => {
+  const { client, jobStatus } = setup(1);
+  let release;
+  const gate = new Promise((r) => (release = r));
+  let attempted = false;
+  const failures = [];
+  const wrapped = {
+    ...client,
+    complete: async () => {
+      attempted = true;
+      await gate;
+      throw Object.assign(new Error('refused'), { status: 400 });
+    },
+    fail: async (...a) => {
+      failures.push(a);
+      return client.fail(...a);
+    },
+  };
+  const daemon = daemonFor(wrapped, async () => ({ outcome: 'done' }));
+  await daemon.start();
+  await until(() => attempted);
+  const stopping = daemon.stop();
+  release();
+  await stopping;
+  assert.equal(failures.length, 0, 'nothing reported for a node that was stopped');
+  assert.equal(jobStatus()[0].status, 'LEASED');
+});
+
+test('a lease answered after stop() launches nothing', async () => {
+  const { client } = setup(1);
+  let release;
+  const gate = new Promise((r) => (release = r));
+  let asked = false;
+  const slow = {
+    ...client,
+    lease: async (...a) => {
+      asked = true;
+      await gate;
+      return client.lease(...a);
+    },
+  };
+  let executed = 0;
+  const daemon = daemonFor(slow, async () => {
+    executed += 1;
+    return { outcome: 'done' };
+  });
+  const starting = daemon.start();
+  await until(() => asked);
+  const stopping = daemon.stop();
+  release();
+  await starting;
+  await stopping;
+  assert.equal(executed, 0);
+  assert.equal(daemon.activeCount(), 0);
+});
+
+/** A daemon whose complete() always fails as unreachable; `sends` counts the attempts. */
+const unreachableDaemon = (extra) => {
+  const { client } = setup(1);
+  const sends = { n: 0 };
+  const down = {
+    ...client,
+    complete: async () => {
+      sends.n += 1;
+      throw unreachable();
+    },
+  };
+  return { sends, daemon: daemonFor(down, async () => ({ outcome: 'done' }), extra) };
+};
+
+test('stopping during a delivery backoff sends nothing more and returns promptly', async () => {
+  const { sends, daemon } = unreachableDaemon({ retryDelaysMs: [60_000] });
+  await daemon.start();
+  await until(() => sends.n === 1);
+  const began = Date.now();
+  await daemon.stop();
+  assert.ok(Date.now() - began < 1000, 'stop did not wait out the backoff');
+  assert.equal(sends.n, 1);
+});
+
+test('a backoff is cut to the delivery budget, and nothing is sent past it', async () => {
+  const { sends, daemon } = unreachableDaemon({ retryDelaysMs: [60_000], deliverForMs: 100 });
+  await daemon.start();
+  await until(() => sends.n >= 1);
+  await new Promise((r) => setTimeout(r, 400));
+  const settled = sends.n;
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(sends.n, settled, 'no send once the budget was spent');
+  assert.ok(settled < 10);
+  const began = Date.now();
+  await daemon.stop();
+  assert.ok(Date.now() - began < 1000);
+});
