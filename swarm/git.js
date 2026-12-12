@@ -22,10 +22,10 @@ const IDENTITY = ['-c', 'user.name=superswarm', '-c', 'user.email=superswarm@loc
 /**
  * @param {string} cwd
  * @param {string[]} args
- * @param {{ allowFail?: boolean, input?: string, env?: Record<string, string> }} [opts]
+ * @param {{ allowFail?: boolean, input?: string, env?: Record<string, string>, signal?: AbortSignal, timeoutMs?: number }} [opts]
  * @returns {Promise<{ stdout: string, stderr: string, code: number }>}
  */
-export const git = (cwd, args, { allowFail = false, input, env } = {}) =>
+export const git = (cwd, args, { allowFail = false, input, env, signal, timeoutMs } = {}) =>
   new Promise((resolve, reject) => {
     const child = execFile(
       'git',
@@ -34,6 +34,8 @@ export const git = (cwd, args, { allowFail = false, input, env } = {}) =>
         cwd,
         maxBuffer: 256 * 1024 * 1024,
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env },
+        ...(signal ? { signal } : {}),
+        ...(timeoutMs ? { timeout: timeoutMs, killSignal: 'SIGKILL' } : {}),
       },
       (error, stdout, stderr) => {
         const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;

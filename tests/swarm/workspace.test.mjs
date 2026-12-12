@@ -171,3 +171,48 @@ test('a push the broker cannot take yet is retried; a 4xx refusal is not', async
   assert.equal(refusals, 1, 'a refusal is final');
   assert.ok(Date.now() - started < 30_000);
 });
+
+test('an aborted job stops retrying its push, and the backoff is cut to the budget', async () => {
+  const { exchange, base } = await fixture();
+  const originUrl = pathToFileURL(exchange).href;
+  let tries = 0;
+  const missing = path.join(tmpDir('swarm-push-never'), 'nope.git');
+  const make = (pushRetryMs) =>
+    createWorkspace({
+      home: tmpDir('swarm-home'),
+      originUrl,
+      repoKey: repoKeyFor(originUrl),
+      pushUrl: () => {
+        tries += 1;
+        return pathToFileURL(missing).href;
+      },
+      pushRetryMs,
+      retryDelaysMs: [60_000],
+    });
+  const ws = make(600_000);
+  const { dir } = await ws.prepare('job_a', base);
+  writeFile(dir, 'a.txt', 'a\n');
+  await commitAll(dir, 'a');
+  const ref = jobRef('r1', 'job_a', 1);
+
+  const controller = new AbortController();
+  const pushing = ws.push(dir, ref, { signal: controller.signal });
+  const outcome = assert.rejects(pushing);
+  const began = Date.now();
+  while (tries < 1) await new Promise((r) => setTimeout(r, 10));
+  controller.abort('lost');
+  await outcome;
+  assert.ok(Date.now() - began < 5000, 'the abort ended the backoff');
+  assert.equal(tries, 1, 'no retry after the abort');
+
+  // Without an abort, a backoff longer than the budget is cut to it.
+  tries = 0;
+  const short = make(300);
+  const second = await short.prepare('job_b', base);
+  writeFile(second.dir, 'b.txt', 'b\n');
+  await commitAll(second.dir, 'b');
+  const started = Date.now();
+  await assert.rejects(short.push(second.dir, jobRef('r1', 'job_b', 1)));
+  assert.ok(Date.now() - started < 5000, 'did not sleep the full 60s delay');
+  assert.ok(tries >= 1);
+});

@@ -74,7 +74,7 @@ export const createWorkspace = ({
         }
       : {}),
   };
-  /** git with this workspace's config. @param {string} cwd @param {string[]} args @param {{ allowFail?: boolean }} [o] */
+  /** git with this workspace's config. @param {string} cwd @param {string[]} args @param {{ allowFail?: boolean, signal?: AbortSignal, timeoutMs?: number }} [o] */
   const g = (cwd, args, o = {}) => git(cwd, args, { ...o, env });
 
   /** @type {Promise<unknown>} */
@@ -156,25 +156,60 @@ export const createWorkspace = ({
         return { dir, scratch };
       }),
     head: (/** @type {string} */ dir) => gitOut(dir, ['rev-parse', 'HEAD']),
-    push: async (/** @type {string} */ dir, /** @type {string} */ ref) => {
+    /**
+     * Push HEAD to the job's ref. A job that was lost or stopped (`signal`,
+     * unless its reason is 'deadline': that job's result is still wanted)
+     * stops retrying at once; retries also end with the `pushRetryMs` budget,
+     * which bounds a hung attempt too.
+     * @param {string} dir @param {string} ref @param {{ signal?: AbortSignal }} [opts]
+     */
+    push: async (dir, ref, { signal } = {}) => {
       const end = Date.now() + pushRetryMs;
-      for (let i = 0; ; i += 1) {
-        try {
-          await g(dir, [
-            'push',
-            '-q',
-            '--no-verify',
-            pushUrl ? pushUrl(ref) : 'origin',
-            `HEAD:${pushRef(ref)}`,
-          ]);
-          return;
-        } catch (error) {
-          const refused = /returned error: 4\d\d/.test(/** @type {any} */ (error)?.stderr ?? '');
-          if (refused || Date.now() >= end) throw error;
-          await new Promise((r) =>
-            setTimeout(r, retryDelaysMs[Math.min(i, retryDelaysMs.length - 1)]),
-          );
+      const cancelled = () => Boolean(signal?.aborted && signal.reason !== 'deadline');
+      // Only a lost or stopped job interrupts git itself.
+      const attempt = new AbortController();
+      const onAbort = () => {
+        if (cancelled()) attempt.abort();
+      };
+      signal?.addEventListener('abort', onAbort);
+      try {
+        for (let i = 0; ; i += 1) {
+          try {
+            await g(
+              dir,
+              [
+                'push',
+                '-q',
+                '--no-verify',
+                pushUrl ? pushUrl(ref) : 'origin',
+                `HEAD:${pushRef(ref)}`,
+              ],
+              {
+                signal: attempt.signal,
+                ...(pushRetryMs > 0 ? { timeoutMs: Math.max(1000, end - Date.now()) } : {}),
+              },
+            );
+            return;
+          } catch (error) {
+            const refused = /returned error: 4\d\d/.test(/** @type {any} */ (error)?.stderr ?? '');
+            if (refused || cancelled() || Date.now() >= end) throw error;
+            await new Promise((resolve) => {
+              const timer = setTimeout(
+                done,
+                Math.min(retryDelaysMs[Math.min(i, retryDelaysMs.length - 1)], end - Date.now()),
+              );
+              function done() {
+                clearTimeout(timer);
+                attempt.signal.removeEventListener('abort', done);
+                resolve(undefined);
+              }
+              attempt.signal.addEventListener('abort', done);
+            });
+            if (cancelled() || Date.now() >= end) throw error;
+          }
         }
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
       }
     },
     remove: (/** @type {string} */ jobId) => serial(() => removeUnlocked(jobId)),
