@@ -73,6 +73,29 @@ export class BrokerError extends Error {
 /** The broker could not be reached: worth retrying. @param {string} message */
 const unreachable = (message) => Object.assign(new Error(message), { retryable: true });
 
+/** TLS codes for a certificate that does not chain to the pinned one. */
+const CERT_CODES = new Set([
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'CERT_SIGNATURE_FAILURE',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
+
+/**
+ * The broker answered with a certificate other than the pinned one: retrying
+ * cannot help, the node has to join again.
+ * @param {string} url @param {string} detail
+ */
+const wrongCertificate = (url, detail) =>
+  Object.assign(
+    new Error(
+      `the broker at ${url} presented a certificate this node does not trust (${detail}); if the broker made a new certificate, join again with \`superswarm join <token> --replace\``,
+    ),
+    { retryable: false, certificate: true },
+  );
+
 /**
  * @param {{ url: string, cert: string, fingerprint: string, nodeId?: string, credential?: string, timeoutMs?: number }} o
  */
@@ -104,8 +127,11 @@ export const createRemoteClient = ({
           checkServerIdentity: (_host, peer) =>
             peer.fingerprint256 === fingerprint
               ? undefined
-              : new Error(
-                  `the broker's certificate (${peer.fingerprint256}) is not the one this node joined (${fingerprint})`,
+              : Object.assign(
+                  new Error(
+                    `the broker's certificate (${peer.fingerprint256}) is not the one this node joined (${fingerprint})`,
+                  ),
+                  { pinMismatch: true },
                 ),
           headers: {
             [PROTOCOL_HEADER]: String(PROTOCOL),
@@ -151,7 +177,10 @@ export const createRemoteClient = ({
         reject(
           error instanceof BrokerError
             ? error
-            : unreachable(`cannot reach ${url}: ${error.message}`),
+            : /** @type {any} */ (error).pinMismatch ||
+                CERT_CODES.has(/** @type {any} */ (error).code)
+              ? wrongCertificate(url, error.message)
+              : unreachable(`cannot reach ${url}: ${error.message}`),
         ),
       );
       req.end(data);

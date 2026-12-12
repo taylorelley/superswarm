@@ -44,9 +44,15 @@ test('hello needs nothing; the certificate is pinned by fingerprint', async (t) 
     cert: peer.cert,
     fingerprint: other.fingerprint,
   });
-  await assert.rejects(wrongPin.hello(), /not the one this node joined/);
+  await assert.rejects(
+    wrongPin.hello(),
+    (e) => /not the one this node joined/.test(e.message) && e.certificate && !e.retryable,
+  );
   const wrongCa = createRemoteClient({ url: b.url, cert: other.cert, fingerprint: b.fingerprint });
-  await assert.rejects(wrongCa.hello(), /cannot reach/);
+  await assert.rejects(
+    wrongCa.hello(),
+    (e) => /does not trust/.test(e.message) && e.certificate && !e.retryable,
+  );
   await assert.rejects(fetchPeerCert('http://127.0.0.1:1'), /must be https/);
   await assert.rejects(anon.register({}), (e) => e instanceof BrokerError && e.status === 401);
 });

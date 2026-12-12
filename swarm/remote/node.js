@@ -206,6 +206,10 @@ export const runRemoteNode = async ({
       void stop(error.message);
       return true;
     }
+    if (/** @type {any} */ (error)?.certificate) {
+      void stop(/** @type {Error} */ (error).message);
+      return true;
+    }
     return false;
   };
   /** @template {any[]} A @template R @param {(...a: A) => Promise<R>} fn */

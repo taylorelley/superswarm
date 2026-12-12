@@ -218,3 +218,43 @@ test("after the broker certificate changes, join --replace takes the old node's 
     'REVOKED',
   );
 });
+
+test('a node stops, and says to join again, when the broker certificate is not the pinned one', async (t) => {
+  const b = await remoteBroker(t);
+  for (const swap of ['fingerprint', 'certificate']) {
+    const home = tmpDir('swarm-node-home');
+    const { enrollment } = await joinBroker({
+      token: b.invite(),
+      home,
+      name: `n-${swap}`,
+      maxAgentJobs: 1,
+      maxVerify: 1,
+    });
+    if (swap === 'fingerprint') {
+      const cert = fs.readFileSync(certFileFor(home, enrollment));
+      enrollment.fingerprint = 'AA:'.repeat(31) + 'AA';
+      fs.writeFileSync(certFileFor(home, enrollment), cert);
+    } else {
+      const other = tmpDir('swarm-other-cert');
+      ensureCert(other, ['127.0.0.1']);
+      fs.copyFileSync(path.join(other, 'tls', 'cert.pem'), certFileFor(home, enrollment));
+    }
+    const logs = [];
+    const controller = new AbortController();
+    const starting = runRemoteNode({
+      enrollment,
+      home,
+      runnerFactory: createRunner,
+      log: (m) => logs.push(m),
+      retryMs: 50,
+      signal: controller.signal,
+    });
+    const done = await Promise.race([
+      starting.then((node) => node.done),
+      new Promise((r) => setTimeout(() => r('still retrying'), 3000)),
+    ]);
+    controller.abort();
+    await starting;
+    assert.match(String(done), /certificate[\s\S]*join again/, swap);
+  }
+});
