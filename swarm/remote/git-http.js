@@ -139,9 +139,16 @@ export const serveGit = ({
     /** @type {Buffer} */
     let head = Buffer.alloc(0);
     let headersSent = false;
+    // A slow client must slow git down, not make the broker buffer whole packs.
+    /** @param {Buffer} chunk */
+    const forward = (chunk) => {
+      if (res.write(chunk)) return;
+      child.stdout.pause();
+      res.once('drain', () => child.stdout.resume());
+    };
     child.stdout.on('data', (/** @type {Buffer} */ chunk) => {
       if (headersSent) {
-        res.write(chunk);
+        forward(chunk);
         return;
       }
       head = Buffer.concat([head, chunk]);
@@ -166,7 +173,7 @@ export const serveGit = ({
       res.writeHead(status, headers);
       headersSent = true;
       const rest = head.subarray(end + sep);
-      if (rest.length) res.write(rest);
+      if (rest.length) forward(rest);
     });
     let settled = false;
     /** @param {number | null} code @param {string} [why] */
@@ -184,5 +191,7 @@ export const serveGit = ({
     // A client that drops mid-request must not leave the backend waiting on stdin.
     res.on('close', () => {
       if (!res.writableFinished && child.exitCode === null) child.kill();
+      // A paused pipe never drains: close it so what git spawned sees EPIPE and exits.
+      if (!res.writableFinished) child.stdout.destroy();
     });
   });

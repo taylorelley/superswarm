@@ -157,3 +157,48 @@ test('a client that drops mid-push does not leave git http-backend running', asy
     ),
   ]);
 });
+
+test('a client that does not read does not make the broker buffer the whole pack', async (t) => {
+  // A stand-in `git` that answers with CGI headers and then 200 MB.
+  const bin = tmpDir('swarm-fake-git');
+  fs.writeFileSync(
+    path.join(bin, 'git'),
+    '#!/bin/sh\nprintf "Status: 200 OK\\r\\nContent-Type: application/octet-stream\\r\\n\\r\\n"\nhead -c 200000000 /dev/zero\n',
+    { mode: 0o755 },
+  );
+  const dir = tmpDir('swarm-fake-git-root');
+  let res;
+  const server = http.createServer((req, r) => {
+    res = r;
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:${saved}`;
+    try {
+      serveGit({
+        req,
+        res: r,
+        swarmDir: dir,
+        hooksDir: dir,
+        suffix: '/git-upload-pack',
+        push: false,
+        nodeId: 'n1',
+      });
+    } finally {
+      process.env.PATH = saved;
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const socket = net.connect(server.address().port, '127.0.0.1');
+  t.after(() => {
+    socket.destroy();
+    server.closeAllConnections();
+    server.close();
+  });
+  socket.pause(); // never read
+  socket.write('GET /x HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.ok(res, 'the request arrived');
+  assert.ok(
+    res.writableLength < 20_000_000,
+    `the broker buffered ${res.writableLength} bytes for a client that is not reading`,
+  );
+});

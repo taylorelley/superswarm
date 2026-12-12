@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import https from 'node:https';
+import tls from 'node:tls';
 import path from 'node:path';
 import { git, gitOut } from '../../swarm/git.js';
 import { jobRef } from '../../swarm/exchange.js';
@@ -391,4 +392,77 @@ test('a malformed join token is a 401, not a 500', async (t) => {
       token,
     );
   }
+});
+
+test('an invalid request target is a 400 and does not take the broker down', async (t) => {
+  const b = await remoteBroker(t);
+  const raw = await new Promise((resolve, reject) => {
+    const socket = tls.connect({
+      host: '127.0.0.1',
+      port: Number(new URL(b.url).port),
+      ca: b.cert,
+    });
+    let text = '';
+    socket.setEncoding('utf8');
+    socket.on('secureConnect', () =>
+      socket.write('GET //[ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'),
+    );
+    socket.on('data', (d) => (text += d));
+    socket.on('error', () => {});
+    socket.on('close', () => resolve(text));
+    setTimeout(() => reject(new Error('no answer')), 3000).unref();
+  });
+  assert.ok(raw === '' || /^HTTP\/1\.1 400 /.test(raw), raw);
+  const anon = createRemoteClient({ url: b.url, cert: b.cert, fingerprint: b.fingerprint });
+  assert.deepEqual(await anon.hello(), { protocol: 1, version: '9.9.9' });
+});
+
+/** Send a POST's headers and half a body, run `between`, then finish; resolves with the status. */
+const slowPost = (b, credential, nodeId, between) =>
+  new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        host: '127.0.0.1',
+        port: new URL(b.url).port,
+        path: `/node/v1/${between.route}`,
+        method: 'POST',
+        ca: b.cert,
+        headers: {
+          'x-superswarm-protocol': '1',
+          'transfer-encoding': 'chunked',
+          authorization: `Bearer ${nodeId}.${credential}`,
+        },
+      },
+      (r) => {
+        r.resume();
+        r.on('end', () => resolve(r.statusCode));
+      },
+    );
+    req.on('error', reject);
+    req.write('{"maxAgentJobs":1,');
+    setTimeout(() => {
+      between.run();
+      req.end(`"nodeId":"${nodeId}"}`);
+    }, 150);
+  });
+
+test('a node revoked while its body is being read is refused, not dispatched', async (t) => {
+  const b = await remoteBroker(t);
+  const lease = b.enroll('slow-lease');
+  await lease.client.register({ maxAgentJobs: 2, maxVerify: 1, versions: {} });
+  const status = await slowPost(b, lease.credential, lease.nodeId, {
+    route: 'lease',
+    run: () => b.scheduler.revokeNode('slow-lease'),
+  });
+  assert.equal(status, 401);
+  assert.equal(b.store.get("SELECT COUNT(*) AS n FROM jobs WHERE status = 'LEASED'").n, 0);
+
+  const reg = b.enroll('slow-register');
+  const status2 = await slowPost(b, reg.credential, reg.nodeId, {
+    route: 'register',
+    run: () => b.scheduler.revokeNode('slow-register'),
+  });
+  assert.equal(status2, 401);
+  const row = b.store.get('SELECT * FROM nodes WHERE name = ?', 'slow-register');
+  assert.equal(row.status, 'REVOKED');
 });

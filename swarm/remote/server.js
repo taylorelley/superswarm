@@ -216,8 +216,14 @@ export const startRemoteServer = ({
       res.writeHead(code, { 'content-type': 'application/json' });
       res.end(JSON.stringify(data));
     };
-    const url = new URL(req.url ?? '/', 'https://localhost');
     try {
+      /** @type {URL} */
+      let url;
+      try {
+        url = new URL(req.url ?? '/', 'https://localhost');
+      } catch {
+        return send(400, { error: 'the request target is not valid' });
+      }
       if (req.method === 'GET' && url.pathname === '/node/v1/hello')
         return send(200, { protocol: PROTOCOL, version });
 
@@ -286,7 +292,11 @@ export const startRemoteServer = ({
       if (!route) return send(404, { error: `no route ${req.method} ${url.pathname}` });
       const node = scheduler.authenticateNode(req.headers.authorization);
       if (!node) return send(401, { error: 'this node is not enrolled, or it was revoked' });
-      return send(200, await route(node, await readJson(req)));
+      const body = await readJson(req);
+      // The node may have been revoked while its body was in flight.
+      const current = scheduler.authenticateNode(req.headers.authorization);
+      if (!current) return send(401, { error: 'this node is not enrolled, or it was revoked' });
+      return send(200, await route(current, body));
     } catch (error) {
       const e = /** @type {any} */ (error);
       return send(e.status ?? 500, { error: e.message });
