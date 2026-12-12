@@ -19,6 +19,19 @@ const sanEntry = (host) =>
   /^[\d.]+$/.test(host) || host.includes(':') ? `IP:${host}` : `DNS:${host}`;
 
 /**
+ * Whether `key` is the private key of `cert`. A stop between the two renames
+ * of a replacement leaves a new key beside the old certificate.
+ * @param {string} cert @param {string} key
+ */
+const keyMatches = (cert, key) => {
+  try {
+    return new crypto.X509Certificate(cert).checkPrivateKey(crypto.createPrivateKey(key));
+  } catch {
+    return false;
+  }
+};
+
+/**
  * The certificate for `hosts`, made (or remade) if it does not name them all.
  * @param {string} swarmDir @param {string[]} hosts
  * @returns {{ cert: string, key: string, fingerprint: string, hosts: string[], created: boolean }}
@@ -32,11 +45,12 @@ export const ensureCert = (swarmDir, hosts) => {
   let known = [];
   if (fs.existsSync(certFile) && fs.existsSync(keyFile) && fs.existsSync(hostsFile)) {
     known = JSON.parse(fs.readFileSync(hostsFile, 'utf8'));
-    if (hosts.every((h) => known.includes(h))) {
-      const cert = fs.readFileSync(certFile, 'utf8');
+    const cert = fs.readFileSync(certFile, 'utf8');
+    const key = fs.readFileSync(keyFile, 'utf8');
+    if (hosts.every((h) => known.includes(h)) && keyMatches(cert, key)) {
       return {
         cert,
-        key: fs.readFileSync(keyFile, 'utf8'),
+        key,
         fingerprint: fingerprintOf(cert),
         hosts: known,
         created: false,

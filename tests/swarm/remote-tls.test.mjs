@@ -36,3 +36,18 @@ test('a new host means a new certificate that still names the old ones', () => {
   }
   assert.deepEqual(moved.hosts, ['127.0.0.1', 'localhost', '10.1.2.3', 'build-box.local']);
 });
+
+test('a key that does not belong to the certificate (an interrupted replacement) is remade', () => {
+  const dir = tmpDir('swarm-tls');
+  const first = ensureCert(dir, ['127.0.0.1']);
+  const other = ensureCert(tmpDir('swarm-tls-other'), ['127.0.0.1']);
+  fs.writeFileSync(path.join(dir, 'tls', 'key.pem'), other.key, { mode: 0o600 });
+  const fixed = ensureCert(dir, ['127.0.0.1']);
+  assert.equal(fixed.created, true);
+  assert.notEqual(fixed.fingerprint, first.fingerprint);
+  assert.equal(
+    new crypto.X509Certificate(fixed.cert).checkPrivateKey(crypto.createPrivateKey(fixed.key)),
+    true,
+  );
+  assert.equal(ensureCert(dir, ['127.0.0.1']).created, false, 'and the new pair is kept');
+});
