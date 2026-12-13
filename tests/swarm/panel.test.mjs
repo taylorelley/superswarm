@@ -10,7 +10,7 @@ import {
   panelExpired,
   FINISHED_VISIBLE_MS,
 } from '../../swarm/panel.js';
-import { renderPanel } from '../../core/panel.js';
+import { renderPanel } from '../../plugin/panel.js';
 import { tmpDir } from './helpers/git-fixture.mjs';
 
 const RUN = {
@@ -142,14 +142,12 @@ const texts = (node, out = []) => {
 
 test('the sidebar panel shows a Swarm section only when there is a run', () => {
   const theme = { text: 't', textMuted: 'm', accent: 'a', success: 's', warning: 'w' };
-  const without = texts(renderPanel({ theme, now: 1 }, factory()));
-  assert.ok(!without.includes('Swarm'));
-  const withRun = texts(
-    renderPanel({ theme, now: 1, swarm: swarmPanelRows(panelSnapshot(RUN, 1)) }, factory()),
-  );
-  const at = withRun.indexOf('Swarm');
-  assert.ok(at >= 0, JSON.stringify(withRun));
-  assert.ok(at < withRun.indexOf('Subagents'), 'the Swarm section comes before Subagents');
+  assert.deepEqual(renderPanel({ theme, swarm: null }, factory()), []);
+  const withRun = renderPanel(
+    { theme, swarm: swarmPanelRows(panelSnapshot(RUN, 1)) },
+    factory(),
+  ).flatMap((node) => texts(node));
+  assert.equal(withRun[0], 'Swarm', JSON.stringify(withRun));
   for (const want of ['shop-1a2b3c', 'EXECUTING', 'api', '0/2 executing', '$1.25/$20']) {
     assert.ok(withRun.includes(want), `missing ${want}`);
   }

@@ -26,6 +26,10 @@ only; Claude Code is not supported. What comes next is in the design spec,
   superswarm runs superagent plans with (`swarm-pack/` in superagent).
   Superswarm finds the pack in the installed superagent: see
   [Where the superagent pack comes from](#where-the-superagent-pack-comes-from).
+- For `/swarm`, the skill and the sidebar's Swarm section: superswarm
+  installed as an OpenCode plugin too
+  (`opencode plugin add github:taylorelley/superswarm`). The CLI works
+  without it (`npx superswarm`).
 - For remote nodes only: `openssl` on the broker's machine (it makes the
   broker's certificate once), and the same requirements on each node.
 
@@ -49,7 +53,7 @@ only; Claude Code is not supported. What comes next is in the design spec,
    ```
 
    Set up before superswarm stood alone? Run `superswarm migrate`: it moves
-   `.superswarm/` to `.superswarm/` and copies the `swarm` section of
+   `.swarm/` to `.superswarm/` and copies the `swarm` section of
    `superagent.json` to `superswarm.json` (`--user` does the user file too).
    Until then the old section is still read, and `doctor` says so.
 
@@ -251,7 +255,7 @@ send it to yourself, not to a chat. `/swarm` will not make one, for that
 reason. `--uses N` lets N machines join with the same token.
 
 **On the remote machine**, with Node 22.13+, git 2.38+ and an OpenCode
-server running (`opencode serve --port 4096`, with superswarm as its plugin):
+server running (`opencode serve --port 4096`, with superagent as its plugin):
 
 ```bash
 npx github:taylorelley/superswarm join https://100.64.0.12:7420 --token <token>
@@ -380,7 +384,7 @@ All top level in `superswarm.json` (comments and trailing commas allowed;
 |---|---|---|
 | `enabled` | `true` | Offer `/swarm` and the skill. `SUPERSWARM_DISABLE=1` turns it off. |
 | `workflow` | `"superagent"` | The workflow pack runs use. |
-| `packs` | `{}` | Where a pack's module is, by id: a module file or a superagent directory, e.g. `{ "superagent": "../superagent" }`. Overrides the search below. |
+| `packs` | `{}` | Where a pack's module is, by id: a module file or a superagent directory, e.g. `{ "superagent": "../superagent" }`. Overrides the search in [Where the superagent pack comes from](#where-the-superagent-pack-comes-from). |
 | `agentPrefix` | `""` | Prefix your host puts on agent names (superagent's `agents.prefix`). |
 | `verify` | `null` | Check run on every task and merged tree. |
 | `setup` | `null` | Run in each fresh worktree before checks, e.g. `npm ci`. |

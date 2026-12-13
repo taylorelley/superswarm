@@ -63,7 +63,7 @@ export const readPanelSnapshot = (projectDir, now = Date.now()) => {
 const money = (usd) => `$${usd < 10 ? usd.toFixed(2) : usd.toFixed(0)}`;
 
 /**
- * The section's rows as plain data, so `core/panel.js` only lays them out.
+ * The section's rows as plain data, so the panel (`plugin/panel.js`) only lays them out.
  * `tone` names a theme colour.
  * @param {any} snap
  * @returns {{ header: { title: string, right: string, done: number, total: number }, rows: { left: string, right?: string, tone?: string }[] } | null}

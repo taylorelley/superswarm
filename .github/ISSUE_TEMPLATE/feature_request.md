@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Propose a change or addition to Superagent
+about: Propose a change or addition to superswarm
 labels: enhancement
 ---
 
@@ -25,17 +25,17 @@ progress, and some were intentionally declined.
 <!-- What other approaches could solve the same problem? Why is your
      proposal better? -->
 
-## Is this appropriate for core Superagent?
-<!-- Would this benefit someone working on a completely different kind
-     of project? If this is specific to your domain, workflow, or a
-     third-party tool, it may belong as its own plugin instead. -->
+## Engine or workflow?
+<!-- Would this benefit any workflow run on the swarm? If it is specific
+     to one workflow (for example how superagent plans are reviewed), it
+     belongs in that workflow's pack instead. -->
 
 ## Environment (required)
 <!-- Required. If an agent wrote this request, say which model. -->
 
 | Field | Value |
 |-------|-------|
-| Superagent version | |
+| Superswarm version | |
 | OpenCode version | |
 | Your model + version | |
 | All plugins installed | |

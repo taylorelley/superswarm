@@ -16,21 +16,21 @@ add a comment or reaction to the existing one instead.
 
 | Field | Value |
 |-------|-------|
-| Superagent version | |
+| Superswarm version | |
+| Superagent version (if the run is a superagent plan) | |
 | OpenCode version | |
 | Your model + version | |
 | All plugins installed | |
 | OS + shell | |
 
-## Is this a Superagent issue or a platform issue?
-<!-- Superagent is a plugin. Some reported "bugs" are actually issues
-     in the underlying platform or model. If you're not sure, try
-     reproducing without Superagent installed.
+## Is this a superswarm issue?
+<!-- Some reported "bugs" are in the workflow (for superagent plans, the
+     superagent pack and roster), in OpenCode, or in the model. Include
+     `superswarm doctor` output: it shows the pack and where it came from.
+     A problem in a superagent plan's prompts or review loop may belong in
+     the superagent repository. -->
 
-     If the problem persists without Superagent, file the issue with
-     your platform instead. -->
-
-- [ ] I confirmed this issue does not occur without Superagent installed
+- [ ] I included `superswarm doctor` output
 
 ## What happened?
 <!-- Be specific. "It doesn't work" is not a bug report. -->

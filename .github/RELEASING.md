@@ -5,7 +5,7 @@ released by `.github/workflows/release.yml`. Nobody bumps a version by hand.
 
 ## Version scheme
 
-Superagent uses CalVer: `YYYY.M.MICRO`.
+Superswarm uses CalVer: `YYYY.M.MICRO`.
 
 - `YYYY` — the UTC year of the release.
 - `M` — the UTC month, **without** a leading zero (`2026.3.0`, not
@@ -15,8 +15,7 @@ Superagent uses CalVer: `YYYY.M.MICRO`.
 
 So November 2026's releases are `2026.11.0`, `2026.11.1`, …, and December
 starts again at `2026.12.0`. The tag is the version with a `v` prefix
-(`v2026.11.0`). Every CalVer version sorts above the old `0.x` line, so the
-plugin's update check (`.opencode/lib/update-check.js`) needs no special case.
+(`v2026.11.0`). Every CalVer version sorts above the old `0.x` line.
 
 `scripts/next-version.sh` picks the number: one more than the highest of this
 month's `vYYYY.M.*` tags and `package.json`'s own version. Set

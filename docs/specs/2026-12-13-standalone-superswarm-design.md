@@ -446,11 +446,24 @@ roster leave this repository. `AGENTS.md` drops the upstream-sync rules.
 | Phase | Work | Exit check |
 |---|---|---|
 | A. Separate in place (**done 2026-12-13**) | Define the pack interface. Move the superagent workflow into `packs/superagent/` behind it, with the git mechanics left in the engine as the `git` store. Move the glob helpers into `swarm/`. No renames yet. | `tests/swarm` passes with only import paths changed and the pack passed to `createScheduler`. `swarm/` imports nothing from `core/` or `packs/superagent/`, and from `.opencode/` only the config loader that phase B replaces (`tests/swarm/boundary.test.mjs`). |
-| B. Stand alone | Move the pack to superagent (changes 1, 2 and 4 in §6). Point the pack loader at the installed superagent, and add the engine conformance module. Give the pack's imports of `swarm/pack-api.js` a home that works from another package (passed in at load, or a published module). Rename the engine's `tasks`/`epics` tables to items and groups and drop their status `CHECK` lists (schema 4). Record the pack version per run and route jobs by node pack version. Rename to §7. Remove the inherited tree. Add node agent routing. Add `superswarm migrate`. | Superswarm and superagent install side by side in OpenCode. A superagent run plan runs on the swarm, loading the pack from the installed superagent, with the same behaviour as today. Updating superagent mid-run switches at a safe point. Migration tested on a phase 3 database. |
+| B. Stand alone (**built 2026-12-13; live check pending**) | Move the pack to superagent (changes 1, 2 and 4 in §6). Point the pack loader at the installed superagent, and add the engine conformance module. Give the pack's imports of `swarm/pack-api.js` a home that works from another package (passed in at load, or a published module). Rename the engine's `tasks`/`epics` tables to items and groups and drop their status `CHECK` lists (schema 4). Record the pack version per run and route jobs by node pack version. Rename to §7. Remove the inherited tree. Add node agent routing. Add `superswarm migrate`. | Superswarm and superagent install side by side in OpenCode. A superagent run plan runs on the swarm, loading the pack from the installed superagent, with the same behaviour as today. Updating superagent mid-run switches at a safe point. Migration tested on a phase 3 database. |
 | C. General workflows | `files` store and its fenced endpoints. `pipeline` pack and its format. Two worked examples, one non-coding. | A `pipeline` run with remote nodes, a restart mid-run, a review loop that hits its round limit, and a budget stop. |
 | D. Claude Code | `claude` runner. Claude Code host plugin with an MCP server to the broker. Change 3 in §6. | The superagent pack runs with Claude Code as coordinator and as worker, and the `pipeline` example does too. |
 
 Phase A is the low-risk part and comes first.
+
+**Phase B as built.** The pack is in superagent (`swarm-pack/`) and
+superswarm finds it in the installed superagent (§4.2). Packs read the
+engine API from `globalThis` at load. Schema 4 drops the status lists and
+records the pack and its version per run; a run adopts a new version at a
+safe point, and a node on another version gets no jobs. `superswarm.json`,
+`.superswarm/` and `superswarm migrate` are in. The inherited superagent
+tree is gone: superswarm's OpenCode plugin is `plugin/` (the
+`swarm-execution` skill, `/swarm`, its own sidebar panel). Not yet done:
+the table renames (`tasks`/`epics` keep their names, §3.1), node agent
+routing (nodes report pack versions, not agents), and the exit check
+against a real OpenCode with both plugins installed, which also confirms
+the plugin cache path in §4.2.
 
 ## 10. Decisions (owner, 2026-12-13)
 

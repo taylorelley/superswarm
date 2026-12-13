@@ -36,7 +36,11 @@ and why in one line.
 ## Before the first run
 
 Run `scripts/swarm doctor` from this skill's directory (or `/swarm doctor`).
-Every line must say `ok`. The usual gap is `opencode.url`: superswarm
+Every line must say `ok`. Superagent plans need superagent installed (a
+separate plugin): it brings the agents the workers use and the workflow
+pack, and the `workflow` line shows whether superswarm found it. The
+`superagent:` skills named here come from it too. The other usual gap is
+`opencode.url`: superswarm
 drives an OpenCode server (`opencode serve`), and its URL goes in
 `superswarm.json` as `opencode.url`. Report any `FAIL` line to your
 human partner, with its fix from `docs/swarm.md`. Do not work around it.
