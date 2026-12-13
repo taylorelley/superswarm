@@ -37,7 +37,7 @@ test('git rejects with GitError unless allowFail is set', async () => {
 test('the exchange repo gets the base, run refs, CAS updates and syncs back', async () => {
   const repo = await makeRepo();
   const head = await gitOut(repo, ['rev-parse', 'HEAD']);
-  const swarmDir = path.join(tmpDir('swarm-dir'), '.swarm');
+  const swarmDir = path.join(tmpDir('swarm-dir'), '.superswarm');
   const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
   assert.equal(exchange, exchangePath(swarmDir));
   assert.equal(await ensureExchange({ repoRoot: repo, swarmDir }), exchange, 'idempotent');
@@ -61,7 +61,7 @@ test('the exchange repo gets the base, run refs, CAS updates and syncs back', as
 
 test('commitFiles commits on a parent in a bare repo without moving refs', async () => {
   const repo = await makeRepo();
-  const swarmDir = path.join(tmpDir('swarm-dir'), '.swarm');
+  const swarmDir = path.join(tmpDir('swarm-dir'), '.superswarm');
   const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
   const base = await fetchBase({ exchange, repoRoot: repo, runId: 'r2' });
   const sha = await commitFiles({
@@ -114,7 +114,7 @@ test('casRefs moves every ref in one transaction, or none', async () => {
   const first = await gitOut(repo, ['rev-parse', 'HEAD']);
   writeFile(repo, 'later.txt', 'x\n');
   const second = await commitAll(repo, 'later');
-  const swarmDir = path.join(tmpDir('swarm-dir'), '.swarm');
+  const swarmDir = path.join(tmpDir('swarm-dir'), '.superswarm');
   const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
   await fetchBase({ exchange, repoRoot: repo, runId: 'r1' });
   await git(exchange, ['update-ref', 'refs/heads/a', first]);

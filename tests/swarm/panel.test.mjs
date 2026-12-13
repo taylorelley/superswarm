@@ -63,7 +63,7 @@ test('panelSnapshot summarises the latest run', () => {
 
 test('the snapshot file is rewritten only when the run changes', () => {
   const dir = tmpDir('swarm-panel');
-  const swarmDir = path.join(dir, '.swarm');
+  const swarmDir = path.join(dir, '.superswarm');
   fs.mkdirSync(swarmDir);
   assert.equal(writePanelSnapshot(swarmDir, panelSnapshot(RUN, 1)), true);
   assert.equal(writePanelSnapshot(swarmDir, panelSnapshot(RUN, 2)), false, 'only the time moved');
@@ -74,7 +74,7 @@ test('the snapshot file is rewritten only when the run changes', () => {
 
 test('a corrupt existing snapshot file is rewritten', () => {
   const dir = tmpDir('swarm-panel');
-  const swarmDir = path.join(dir, '.swarm');
+  const swarmDir = path.join(dir, '.superswarm');
   fs.mkdirSync(swarmDir);
   fs.writeFileSync(path.join(swarmDir, 'panel.json'), '{"version":');
   assert.equal(writePanelSnapshot(swarmDir, panelSnapshot(RUN, 1)), true);
@@ -83,8 +83,11 @@ test('a corrupt existing snapshot file is rewritten', () => {
 
 test('a run that finished long ago leaves the panel', () => {
   const dir = tmpDir('swarm-panel-old');
-  fs.mkdirSync(path.join(dir, '.swarm'));
-  writePanelSnapshot(path.join(dir, '.swarm'), panelSnapshot({ ...RUN, status: 'DONE' }, 1_000));
+  fs.mkdirSync(path.join(dir, '.superswarm'));
+  writePanelSnapshot(
+    path.join(dir, '.superswarm'),
+    panelSnapshot({ ...RUN, status: 'DONE' }, 1_000),
+  );
   assert.equal(readPanelSnapshot(dir, 2_000).status, 'DONE');
   assert.equal(readPanelSnapshot(dir, 1_000 + FINISHED_VISIBLE_MS + 1), null);
   // The TUI holds a snapshot it already read; it expires without a file change.

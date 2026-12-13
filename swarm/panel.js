@@ -1,13 +1,14 @@
 // @ts-check
 /**
  * The Swarm section of the sidebar panel. The broker writes a small summary
- * of its latest run to `.swarm/panel.json` whenever something changes (the
+ * of its latest run to `.superswarm/panel.json` whenever something changes (the
  * workflow pack builds it, as `panelSnapshot`, in format `PANEL_VERSION`); the
  * TUI polls that file, the same bridge superagent's panel uses for its
  * board, so the panel never talks to the broker.
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { swarmDirFor } from './paths.js';
 
 export const PANEL_FILE = 'panel.json';
 export const PANEL_VERSION = 1;
@@ -36,7 +37,7 @@ export const writePanelSnapshot = (swarmDir, snapshot) => {
 };
 
 /** Path the TUI polls for changes. @param {string} projectDir */
-export const panelSnapshotPath = (projectDir) => path.join(projectDir, '.swarm', PANEL_FILE);
+export const panelSnapshotPath = (projectDir) => path.join(swarmDirFor(projectDir), PANEL_FILE);
 
 /** True when `snap` is a finished run past its time on the panel. @param {any} snap @param {number} [now] */
 export const panelExpired = (snap, now = Date.now()) =>

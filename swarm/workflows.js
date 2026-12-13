@@ -5,7 +5,7 @@
  * what they mean, and how they run. See
  * docs/specs/2026-12-13-standalone-superswarm-design.md §3.2.
  *
- * Packs are found by id. `swarm.packs.<id>` in the settings may name a
+ * Packs are found by id. `packs.<id>` in superswarm.json may name a
  * module path; otherwise a pack this package knows about is used. In
  * phase A that is only `superagent`, built under `packs/superagent/`; in
  * phase B it is found in the separately installed superagent.
@@ -90,8 +90,8 @@ export const packProblems = (pack) => {
 };
 
 /**
- * Load the workflow pack a repository uses: `swarm.workflow` (default
- * `superagent`), from `swarm.packs.<id>` if that names a module (resolved
+ * Load the workflow pack a repository uses: `workflow` (default
+ * `superagent`), from `packs.<id>` if that names a module (resolved
  * against `baseDir`), else from the packs this package knows.
  * @param {any} swarm the `swarm` settings @param {string} [baseDir]
  * @returns {Promise<WorkflowPack>}
@@ -103,7 +103,7 @@ export const loadWorkflow = async (swarm = {}, baseDir = process.cwd()) => {
     typeof configured === 'string' ? pathToFileURL(path.resolve(baseDir, configured)) : KNOWN[id];
   if (!where)
     throw new PackError(
-      `no workflow pack "${id}": set swarm.packs.${id} to its module, or use one of ${Object.keys(KNOWN).join(', ')}`,
+      `no workflow pack "${id}": set packs.${id} in superswarm.json to its module, or use one of ${Object.keys(KNOWN).join(', ')}`,
     );
   const pack = (await import(where.href)).default;
   const problems = packProblems(pack);

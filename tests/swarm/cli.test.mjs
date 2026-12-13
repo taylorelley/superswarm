@@ -24,9 +24,9 @@ test('start, wait, status and stop drive a run through a background broker', asy
   const start = await cli(['start', 'docs/plan.md']);
   assert.equal(start.code, 0, start.stderr);
   const [, runId] = start.stdout.match(/started run (\S+): 2 tasks/);
-  const info = JSON.parse(fs.readFileSync(path.join(repo, '.swarm', 'broker.json'), 'utf8'));
+  const info = JSON.parse(fs.readFileSync(path.join(repo, '.superswarm', 'broker.json'), 'utf8'));
   assert.equal(
-    (fs.statSync(path.join(repo, '.swarm', 'broker.json')).mode & 0o777).toString(8),
+    (fs.statSync(path.join(repo, '.superswarm', 'broker.json')).mode & 0o777).toString(8),
     '600',
   );
   const wait = await cli(['wait', '--timeout', '60']);
@@ -35,13 +35,13 @@ test('start, wait, status and stop drive a run through a background broker', asy
   const status = JSON.parse((await cli(['status', '--json'])).stdout);
   assert.equal(status.runs[0].id, runId);
   assert.equal(await gitOut(repo, ['show', `swarm/${runId}:one.txt`]), '// written for task 1');
-  assert.equal(fs.readFileSync(path.join(repo, '.swarm', '.gitignore'), 'utf8'), '*\n');
+  assert.equal(fs.readFileSync(path.join(repo, '.superswarm', '.gitignore'), 'utf8'), '*\n');
   const stop = await cli(['stop']);
   assert.match(stop.stdout, new RegExp(`broker ${info.pid} is stopping`));
-  for (let i = 0; i < 50 && fs.existsSync(path.join(repo, '.swarm', 'broker.json')); i += 1) {
+  for (let i = 0; i < 50 && fs.existsSync(path.join(repo, '.superswarm', 'broker.json')); i += 1) {
     await new Promise((r) => setTimeout(r, 100));
   }
-  assert.ok(!fs.existsSync(path.join(repo, '.swarm', 'broker.json')), 'the broker cleaned up');
+  assert.ok(!fs.existsSync(path.join(repo, '.superswarm', 'broker.json')), 'the broker cleaned up');
 });
 
 test('a bad plan path is reported, and the broker keeps running', async (t) => {
@@ -57,7 +57,7 @@ test('status in a repository without runs does not start a broker', async () => 
   const { repo, cli } = await cliRepo({ plan: PLAN });
   const r = await cli(['status']);
   assert.match(r.stdout, /No swarm runs yet/);
-  assert.ok(!fs.existsSync(path.join(repo, '.swarm')));
+  assert.ok(!fs.existsSync(path.join(repo, '.superswarm')));
 });
 
 test('a disabled swarm refuses to start', async () => {
@@ -75,7 +75,7 @@ test('doctor passes with a runner module and fails without an OpenCode URL', asy
   const real = await cliRepo({ plan: PLAN, swarm: { runner: 'opencode' } });
   const bad = await real.cli(['doctor']);
   assert.equal(bad.code, 1);
-  assert.match(bad.stdout, /^FAIL opencode: swarm\.opencode\.url is not set/m);
+  assert.match(bad.stdout, /^FAIL opencode: opencode\.url is not set/m);
 });
 
 test('budget flags take --flag=value, and unknown or empty flags fail closed', async (t) => {

@@ -11,7 +11,7 @@ import { makeRepo, writeFile, commitAll, tmpDir } from './helpers/git-fixture.mj
 
 const fixture = async () => {
   const repo = await makeRepo();
-  const swarmDir = path.join(repo, '.swarm');
+  const swarmDir = path.join(repo, '.superswarm');
   const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
   const base = await fetchBase({ exchange, repoRoot: repo, runId: 'r1' });
   await createRunRefs({ exchange, runId: 'r1', baseSha: base, epicSlug: 'main' });

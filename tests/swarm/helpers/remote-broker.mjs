@@ -45,7 +45,7 @@ export const JOB_SETTINGS = {
 export const remoteBroker = async (t) => {
   const repo = await makeRepo();
   const baseSha = await gitOut(repo, ['rev-parse', 'HEAD']);
-  const swarmDir = path.join(repo, '.swarm');
+  const swarmDir = path.join(repo, '.superswarm');
   fs.mkdirSync(swarmDir);
   const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
   await git(exchange, ['update-ref', 'refs/heads/swarm/r1', baseSha]);

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveSettings } from '../../core/config.js';
+import { resolveSettings } from '../../swarm/config.js';
 import { createBroker } from '../../swarm/broker/broker.js';
 import { startHttp } from '../../swarm/broker/http.js';
 import { readToken, verifyToken } from '../../swarm/remote/tokens.js';
@@ -15,7 +15,7 @@ const brokerFor = (repo) =>
   createBroker({
     repoRoot: repo,
     settings: resolveSettings({
-      projectFile: { swarm: { verify: 'node -e "process.exit(0)"', home: tmpDir('swarm-home') } },
+      project: { verify: 'node -e "process.exit(0)"', home: tmpDir('swarm-home') },
     }),
     runnerFactory: createRunner,
     tickMs: 50,
@@ -32,15 +32,18 @@ test('an invite starts the node listener and signs a token for it', async (t) =>
   const payload = readToken(r.token);
   assert.equal(payload.url, r.url);
   assert.equal(payload.fp, r.fingerprint);
-  const secret = fs.readFileSync(path.join(repo, '.swarm', 'secret'), 'utf8');
+  const secret = fs.readFileSync(path.join(repo, '.superswarm', 'secret'), 'utf8');
   assert.equal(verifyToken(secret, r.token, Date.now()).id, payload.id);
   assert.equal((await fetchPeerCert(r.url)).fingerprint, r.fingerprint);
   const port = Number(new URL(r.url).port);
   assert.deepEqual(broker.remote(), { host: '127.0.0.1', port, fingerprint: r.fingerprint });
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo, '.swarm', 'remote.json'), 'utf8')), {
-    host: '127.0.0.1',
-    port,
-  });
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(path.join(repo, '.superswarm', 'remote.json'), 'utf8')),
+    {
+      host: '127.0.0.1',
+      port,
+    },
+  );
   const second = await broker.invite({});
   assert.equal(second.url, r.url, 'a later invite reuses the address');
   await assert.rejects(broker.invite({ uses: 0 }), /uses must be a whole number/);
@@ -118,7 +121,7 @@ test('the admin API offers invite, nodes and revoke', async (t) => {
 
 test('a garbage remote.json does not stop the broker, and an invite still works', async (t) => {
   const repo = await makeRepo();
-  const swarmDir = path.join(repo, '.swarm');
+  const swarmDir = path.join(repo, '.superswarm');
   fs.mkdirSync(swarmDir, { recursive: true });
   fs.writeFileSync(path.join(swarmDir, 'remote.json'), '{"host": "127.0.0.1", "po');
   const broker = await brokerFor(repo);

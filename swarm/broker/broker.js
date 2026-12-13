@@ -13,6 +13,7 @@ import { openStore } from '../store.js';
 import { writePanelSnapshot, PANEL_VERSION } from '../panel.js';
 import { createScheduler, newRunId, LOCAL_NODE_ID } from '../scheduler.js';
 import { loadWorkflow } from '../workflows.js';
+import { withPackDefaults } from '../config.js';
 import { ensureExchange, fetchBase, syncBack, runBranch } from '../exchange.js';
 import { createSemaphore } from '../semaphore.js';
 import { createLocalClient } from '../client-local.js';
@@ -79,8 +80,8 @@ export const createBroker = async ({
   tickMs = 5000,
   onIdle = () => {},
 }) => {
-  const swarm = settings.swarm;
-  const workflow = given ?? (await loadWorkflow(swarm, repoRoot));
+  const workflow = given ?? (await loadWorkflow(settings.swarm, repoRoot));
+  const swarm = withPackDefaults(settings.swarm, workflow);
   const swarmDir = ensureSwarmDir(repoRoot);
   const store = openStore(path.join(swarmDir, 'swarm.db'));
   const scheduler = createScheduler({

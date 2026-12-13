@@ -208,5 +208,5 @@ test('listAgents reads the agent ids for a directory', async () => {
 });
 
 test('a missing url is a configuration error', () => {
-  assert.throws(() => createOpenCodeRunner({ url: null }), /swarm\.opencode\.url is not set/);
+  assert.throws(() => createOpenCodeRunner({ url: null }), /opencode\.url is not set/);
 });

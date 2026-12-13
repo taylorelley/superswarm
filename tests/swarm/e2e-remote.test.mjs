@@ -171,7 +171,7 @@ test('a node cut off mid-job loses the job to another node, and its late result 
     /lost the lease on job job_\w+; abandoning it/.test(a.output()),
   );
 
-  const store = openStore(path.join(repo, '.swarm', 'swarm.db'));
+  const store = openStore(path.join(repo, '.superswarm', 'swarm.db'));
   try {
     const job = store.get("SELECT * FROM jobs WHERE kind = 'IMPLEMENT'");
     const ids = Object.fromEntries(
@@ -202,7 +202,7 @@ test('a node cut off mid-job loses the job to another node, and its late result 
       1,
     );
     assert.equal(job.lease_node, ids.b);
-    const exchange = path.join(repo, '.swarm', 'exchange.git');
+    const exchange = path.join(repo, '.superswarm', 'exchange.git');
     const run = store.get('SELECT id FROM runs').id;
     const stale = await git(exchange, ['rev-parse', '-q', '--verify', jobRef(run, job.id, 1)], {
       allowFail: true,
@@ -231,12 +231,14 @@ test('a remote node keeps its job through a broker crash and restart', async (t)
   await until('node a to start the task', () =>
     turns(logFile).some((x) => x.event === 'start' && x.directory.startsWith(a.home)),
   );
-  const { pid } = JSON.parse(fs.readFileSync(path.join(repo, '.swarm', 'broker.json'), 'utf8'));
+  const { pid } = JSON.parse(
+    fs.readFileSync(path.join(repo, '.superswarm', 'broker.json'), 'utf8'),
+  );
   process.kill(pid, 'SIGKILL');
   await sleep(500);
   const wait = await cli(['wait', '--timeout', '120']); // starts a new broker on the same port
   assert.equal(wait.code, 0, wait.stdout + wait.stderr + a.output());
-  const store = openStore(path.join(repo, '.swarm', 'swarm.db'));
+  const store = openStore(path.join(repo, '.superswarm', 'swarm.db'));
   try {
     const job = store.get("SELECT * FROM jobs WHERE kind = 'IMPLEMENT'");
     assert.equal(job.lease_epoch, 1, 'the job was not run again');

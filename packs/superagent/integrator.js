@@ -6,7 +6,7 @@
  * same for the epic into the run branch. An approved contract change goes
  * first of all: committed on the run branch and on every epic still
  * planning or executing, checked, then moved together. Git work happens in
- * worktrees of the exchange repo under `.swarm/integration/`.
+ * worktrees of the exchange repo under `.superswarm/integration/`.
  */
 import fs from 'node:fs';
 import path from 'node:path';

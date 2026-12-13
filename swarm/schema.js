@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * The blackboard schema. One SQLite database per repository, at
- * `.swarm/swarm.db`, written only by the broker process. Status lists
+ * `.superswarm/swarm.db`, written only by the broker process. Status lists
  * include the states later phases use (epic planning, approval), so adding
  * those phases needs no table rebuild. `SCHEMA_SQL` is version 1; each
  * later version is a list of `ALTER TABLE` statements in `MIGRATIONS`.

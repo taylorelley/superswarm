@@ -77,7 +77,7 @@ const migrate = (db) => {
   const current = row ? Number(row.value) : 1;
   if (current > SCHEMA_VERSION) {
     throw new Error(
-      `.swarm/swarm.db uses schema ${current}, newer than this superswarm ` +
+      `.superswarm/swarm.db uses schema ${current}, newer than this superswarm ` +
         `(${SCHEMA_VERSION}); upgrade superswarm`,
     );
   }

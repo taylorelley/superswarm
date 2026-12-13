@@ -38,7 +38,7 @@ export const createOpenCodeRunner = ({
 }) => {
   if (!url) {
     throw new Error(
-      'swarm.opencode.url is not set: start `opencode serve` and put its URL in superagent.json (see docs/swarm.md)',
+      'opencode.url is not set: start `opencode serve` and put its URL in superswarm.json as opencode.url (see docs/swarm.md)',
     );
   }
   const base = url.replace(/\/+$/, '');

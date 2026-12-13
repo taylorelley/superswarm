@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * The broker's loopback HTTP API. Every request needs the bearer token
- * from `.swarm/broker.json`; the server binds 127.0.0.1 only.
+ * from `.superswarm/broker.json`; the server binds 127.0.0.1 only.
  */
 import http from 'node:http';
 import crypto from 'node:crypto';

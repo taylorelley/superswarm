@@ -39,7 +39,7 @@ const setup = async (tasks, settings = {}) => {
   const repo = await makeRepo();
   writeFile(repo, 'shared.txt', 'one\ntwo\nthree\n');
   await commitAll(repo, 'base');
-  const swarmDir = path.join(tmpDir('swarm-int'), '.swarm');
+  const swarmDir = path.join(tmpDir('swarm-int'), '.superswarm');
   const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
   const baseSha = await fetchBase({ exchange, repoRoot: repo, runId: 'r1' });
   await createRunRefs({ exchange, runId: 'r1', baseSha, epicSlug: 'main' });

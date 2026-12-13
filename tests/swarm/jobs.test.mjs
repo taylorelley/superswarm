@@ -25,7 +25,7 @@ const setup = async (settings = {}) => {
   const repo = await makeRepo();
   writeFile(repo, 'src/a.js', 'export const a = 1;\n');
   await commitAll(repo, 'base');
-  const swarmDir = path.join(tmpDir('swarm-dir'), '.swarm');
+  const swarmDir = path.join(tmpDir('swarm-dir'), '.superswarm');
   const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
   const base = await fetchBase({ exchange, repoRoot: repo, runId: 'r1' });
   const workspace = createWorkspace({

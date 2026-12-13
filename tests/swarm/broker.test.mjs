@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveSettings } from '../../core/config.js';
+import { resolveSettings } from '../../swarm/config.js';
 import { gitOut } from '../../swarm/git.js';
 import { createBroker } from '../../swarm/broker/broker.js';
 import { startHttp } from '../../swarm/broker/http.js';
@@ -49,7 +49,7 @@ const setup = async (t) => {
   writeFile(repo, 'docs/plan.md', PLAN);
   await commitAll(repo, 'plan');
   const settings = resolveSettings({
-    projectFile: { swarm: { verify: 'node -e "process.exit(0)"', home: tmpDir('swarm-home') } },
+    project: { verify: 'node -e "process.exit(0)"', home: tmpDir('swarm-home') },
   });
   const broker = await createBroker({
     repoRoot: repo,
@@ -225,7 +225,7 @@ test('a configured swarm.budget that is not a number of at least 0 refuses to st
     writeFile(repo, 'docs/plan.md', PLAN);
     await commitAll(repo, 'plan');
     const settings = resolveSettings({
-      projectFile: { swarm: { budget, home: tmpDir('swarm-home') } },
+      project: { budget, home: tmpDir('swarm-home') },
     });
     const broker = await createBroker({
       repoRoot: repo,

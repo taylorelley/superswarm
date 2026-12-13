@@ -45,6 +45,27 @@ const pack = {
   artifacts: 'git',
   /** Roster agents a node must offer to run this pack's jobs (checked by doctor). */
   agents: ['implementer', 'implementer-deep', 'task-reviewer', 're-reviewer', 'code-reviewer'],
+  /** Settings this pack reads, under whatever superswarm.json says. */
+  defaults: {
+    /** Wall-clock cap per job kind, in minutes. */
+    deadlines: {
+      IMPLEMENT: 45,
+      FIX: 45,
+      FINAL_FIX: 45,
+      REVIEW: 15,
+      RE_REVIEW: 15,
+      FINAL_REVIEW: 30,
+      PLAN_EPIC: 30,
+      ADJUDICATE: 20,
+      ARCHITECT_DECISION: 20,
+    },
+    /** Send a task's escalation to the lead (ADJUDICATE) before a human. */
+    adjudicate: true,
+    /** Lead rulings per task before it waits for a human. */
+    maxAdjudications: 2,
+    /** Lead/plan-reviewer rounds when planning an epic, before the epic waits for a human. */
+    planRounds: 3,
+  },
 
   // Starting a run (broker).
   readPlan,

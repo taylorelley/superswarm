@@ -32,18 +32,11 @@ const importsOf = (file) =>
     .filter((spec) => spec.startsWith('.'))
     .map((spec) => path.relative(ROOT, path.resolve(path.dirname(path.join(ROOT, file)), spec)));
 
-// The engine still reads superagent.json through superagent's loader until
-// phase B gives it superswarm.json; nothing else may cross.
-const ENGINE_ALLOWED = new Map([
-  ['swarm/cli-main.js', ['.opencode/lib/config-schema.js', '.opencode/lib/paths.js']],
-]);
-
 test('the engine imports no workflow pack and nothing from superagent', () => {
   const bad = [];
   for (const file of jsFiles('swarm')) {
-    const allowed = ENGINE_ALLOWED.get(file) ?? [];
     for (const target of importsOf(file)) {
-      if (target.startsWith('swarm/') || allowed.includes(target)) continue;
+      if (target.startsWith('swarm/')) continue;
       bad.push(`${file} imports ${target}`);
     }
   }

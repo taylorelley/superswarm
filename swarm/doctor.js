@@ -9,7 +9,7 @@ import { hasOpenssl } from './remote/tls.js';
 import { readEnrollments, certFileFor } from './remote/node.js';
 import { createRemoteClient } from './remote/client.js';
 import { PROTOCOL, upgradeCommand } from './remote/protocol.js';
-import { homeDir } from './paths.js';
+import { homeDir, swarmDirFor, needsStateMigration, LEGACY_STATE_DIR } from './paths.js';
 import { loadWorkflow } from './workflows.js';
 
 /** @param {string} v @returns {number[]} */
@@ -75,14 +75,22 @@ export const runDoctor = async ({ repoRoot, settings, workflow = null }) => {
     add('git', false, 'git is not on PATH');
   }
   add('repository', Boolean(repoRoot), repoRoot ?? 'not inside a git repository');
+  if (repoRoot && needsStateMigration(repoRoot))
+    add('state', false, `swarm state is still in ${LEGACY_STATE_DIR}/: run superswarm migrate`);
   const swarm = settings.swarm;
   add(
-    'swarm.enabled',
+    'enabled',
     swarm.enabled,
-    swarm.enabled ? 'on' : 'off (superagent.json, or the solo preset)',
+    swarm.enabled ? 'on' : 'off (superswarm.json, or SUPERSWARM_DISABLE)',
   );
+  if (settings.legacy?.length)
+    add(
+      'config',
+      true,
+      `read from superagent.json (${settings.legacy.join(', ')}); run superswarm migrate to move it to superswarm.json`,
+    );
   add(
-    'swarm.verify',
+    'verify',
     true,
     swarm.verify ? `"${swarm.verify}"` : 'not set: only per-task **Verify:** lines run',
   );
@@ -93,7 +101,7 @@ export const runDoctor = async ({ repoRoot, settings, workflow = null }) => {
     add(
       'opencode',
       false,
-      'swarm.opencode.url is not set: run `opencode serve` and set it (docs/swarm.md)',
+      'opencode.url is not set: run `opencode serve` and set it in superswarm.json (docs/swarm.md)',
     );
   } else {
     try {
@@ -117,7 +125,7 @@ export const runDoctor = async ({ repoRoot, settings, workflow = null }) => {
     }
   }
   if (repoRoot) {
-    const remote = fs.existsSync(path.join(repoRoot, '.swarm', 'remote.json'));
+    const remote = fs.existsSync(path.join(swarmDirFor(repoRoot), 'remote.json'));
     const openssl = hasOpenssl();
     add(
       'openssl',

@@ -2,7 +2,7 @@
 /**
  * Join tokens: `<payload>.<signature>`, both base64url. The payload is JSON
  * ({ v, id, url, fp, exp }); the signature is HMAC-SHA256 over the encoded
- * payload with the broker's secret (`.swarm/secret`). How many times a token
+ * payload with the broker's secret (`.superswarm/secret`). How many times a token
  * may be used is kept by the broker (the `invites` table), not in the token.
  * Node credentials are random and stored only as a SHA-256 hash.
  */

@@ -1,8 +1,8 @@
 // @ts-check
 /**
  * Finding, starting and talking to the per-repository broker process.
- * `.swarm/broker.json` (mode 0600) holds its port and bearer token while it
- * runs; `.swarm/broker.lock` holds its pid so two can never run at once.
+ * `.superswarm/broker.json` (mode 0600) holds its port and bearer token while it
+ * runs; `.superswarm/broker.lock` holds its pid so two can never run at once.
  */
 import fs from 'node:fs';
 import path from 'node:path';
