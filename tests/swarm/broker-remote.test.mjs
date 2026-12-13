@@ -2,22 +2,28 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { resolveSettings } from '../../swarm/config.js';
 import { createBroker } from '../../swarm/broker/broker.js';
 import { startHttp } from '../../swarm/broker/http.js';
 import { readToken, verifyToken } from '../../swarm/remote/tokens.js';
-import { fetchPeerCert } from '../../swarm/remote/client.js';
+import { fetchPeerCert, createRemoteClient } from '../../swarm/remote/client.js';
 import { joinBroker } from '../../swarm/remote/node.js';
+import superagent from '#superagent-pack/index.js';
 import { createRunner } from './helpers/fake-runner-module.mjs';
 import { makeRepo, tmpDir } from './helpers/git-fixture.mjs';
 
-const brokerFor = (repo) =>
+/** The external superagent pack's module, as a path a broker could be configured with. */
+const PACK = fileURLToPath(new URL('../../.deps/superagent/swarm-pack/index.js', import.meta.url));
+
+const brokerFor = (repo, swarm = {}, workflow = undefined) =>
   createBroker({
     repoRoot: repo,
     settings: resolveSettings({
-      project: { verify: 'node -e "process.exit(0)"', home: tmpDir('swarm-home') },
+      project: { verify: 'node -e "process.exit(0)"', home: tmpDir('swarm-home'), ...swarm },
     }),
     runnerFactory: createRunner,
+    workflow,
     tickMs: 50,
   });
 
@@ -117,6 +123,62 @@ test('the admin API offers invite, nodes and revoke', async (t) => {
   const ghost = await call('POST', '/api/nodes/ghost/revoke');
   assert.equal(ghost.status, 404);
   assert.match(ghost.body.error, /no remote node ghost/);
+});
+
+test('remote nodes are refused when the workflow pack is configured by path', async (t) => {
+  const repo = await makeRepo();
+  const broker = await brokerFor(repo, { packs: { superagent: PACK } });
+  t.after(() => broker.stop());
+  await assert.rejects(
+    broker.invite({ host: '127.0.0.1', port: 0, ttlMs: 60_000, uses: 1 }),
+    (e) =>
+      e.status === 403 &&
+      /remote nodes cannot run workflow pack "superagent"/.test(e.message) &&
+      /swarm\.packs\.superagent/.test(e.message),
+  );
+  assert.equal(broker.remote(), null, 'no listener was started for a refused pack');
+});
+
+test('remote nodes are refused for a configured pack even when it was injected', async (t) => {
+  const repo = await makeRepo();
+  const broker = await brokerFor(
+    repo,
+    { packs: { superagent: 'configured-elsewhere.js' } },
+    superagent,
+  );
+  t.after(() => broker.stop());
+  await assert.rejects(
+    broker.invite({ host: '127.0.0.1', port: 0, ttlMs: 60_000, uses: 1 }),
+    (e) => e.status === 403 && /remote nodes cannot run workflow pack "superagent"/.test(e.message),
+  );
+  assert.equal(broker.remote(), null);
+});
+
+test('a bundled pack broker still serves remote nodes and names its workflow at register', async (t) => {
+  const repo = await makeRepo();
+  const broker = await brokerFor(repo);
+  t.after(() => broker.stop());
+  const r = await broker.invite({ host: '127.0.0.1', port: 0, ttlMs: 60_000, uses: 1 });
+  const { enrollment } = await joinBroker({
+    token: r.token,
+    home: tmpDir('swarm-node-home'),
+    name: 'box',
+    maxAgentJobs: 1,
+    maxVerify: 1,
+  });
+  const peer = await fetchPeerCert(r.url);
+  const client = createRemoteClient({
+    url: r.url,
+    cert: peer.cert,
+    fingerprint: r.fingerprint,
+    nodeId: enrollment.nodeId,
+    credential: enrollment.credential,
+  });
+  assert.equal(
+    await client.register({ maxAgentJobs: 1, maxVerify: 1, versions: {} }),
+    enrollment.nodeId,
+  );
+  assert.equal(client.settings().workflow, 'superagent');
 });
 
 test('a garbage remote.json does not stop the broker, and an invite still works', async (t) => {

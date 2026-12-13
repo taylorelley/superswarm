@@ -16,6 +16,39 @@
 /** The engine API version this module provides. Packs declare `engine: 1`. */
 export const ENGINE_API = 1;
 
+/**
+ * The types a pack is written against. They live here, with the values
+ * below, so a pack never reaches past this facade for a type: the engine
+ * may reference its own internals to define them (the workspace a node's
+ * jobs run in), but a pack may not.
+ * @typedef {import('./store.js').Store} Store
+ * @typedef {object} WorkflowPack
+ * @property {string} id
+ * @property {string} version
+ * @property {number} engine the engine API major version the pack was built for
+ * @property {'git' | 'files'} artifacts
+ * @property {string[]} agents agents a node must offer for this pack's jobs
+ * @property {(abs: string, o: { insideRepo: (p: string) => string }) => any} readPlan
+ * @property {(o: { exchange: string, runId: string, baseSha: string, plan: any }) => Promise<{ runSha: string, init: object, summary: Record<string, unknown> }>} prepareRun
+ * @property {(summary: any) => string} describeStart
+ * @property {(swarm: any) => object} runOptions
+ * @property {(store: Store, at: number, o: any) => void} initRun
+ * @property {(store: Store, job: any) => boolean} claimConflict
+ * @property {(store: Store, at: number, job: any, nodeId: string) => any} prepareLease
+ * @property {(o: { store: Store, at: number, job: any, result: any }) => void} applyResult
+ * @property {(store: Store, at: number, job: any, why: string) => void} onJobFailed
+ * @property {(store: Store, at: number, runId: string) => void} cancelRun
+ * @property {(store: Store, at: number, runId: string) => void} afterResume
+ * @property {(store: Store, run: any) => { leased: any[] } & Record<string, unknown>} describeRun
+ * @property {(store: Store, at: number, id: string) => any} retry
+ * @property {(o: any) => { kick: () => Promise<void>, idle: () => Promise<unknown>, whenIdle: <T>(fn: () => T) => Promise<T> }} createIntegrator
+ * @property {(o: { store: Store, repoRoot: string, exchange: string, runId: string }) => Promise<any>} stack
+ * @property {(run: any, at: number, version: number) => any} panelSnapshot
+ * @property {(job: any, ctx: any, signal?: AbortSignal) => Promise<any>} runJob
+ * @property {{ status: (status: any, o?: any) => string, rulings: (run: any) => string, stack: (stack: any) => string, started: (r: any) => string, retried: (r: any) => string }} render
+ * @typedef {ReturnType<typeof import('./node/workspace.js').createWorkspace>} Workspace
+ */
+
 // Rows the engine owns: runs, jobs and events.
 export {
   emit,

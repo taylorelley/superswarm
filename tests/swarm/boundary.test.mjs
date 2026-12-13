@@ -41,6 +41,13 @@ const importsOf = (root, file) =>
     .filter((spec) => spec.startsWith('.'))
     .map((spec) => path.relative(root, path.resolve(path.dirname(path.join(root, file)), spec)));
 
+/** What a module references in JSDoc `import('...')` types, likewise resolved to `root`-relative paths. */
+const jsDocImportsOf = (root, file) =>
+  [...fs.readFileSync(path.join(root, file), 'utf8').matchAll(/import\(\s*'([^']+)'\s*\)/g)]
+    .map((m) => m[1])
+    .filter((spec) => spec.startsWith('.'))
+    .map((spec) => path.relative(root, path.resolve(path.dirname(path.join(root, file)), spec)));
+
 /** An environment in which only `.deps/superagent` can be found. */
 const isolated = () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'home-'));
@@ -61,12 +68,21 @@ test('the engine imports no workflow pack and nothing from superagent', () => {
 test('the superagent pack imports nothing from superswarm (it reads the engine API at load)', () => {
   const bad = [];
   for (const file of jsFiles(PACK_DIR, '.')) {
-    for (const target of importsOf(PACK_DIR, file)) {
+    for (const target of [...importsOf(PACK_DIR, file), ...jsDocImportsOf(PACK_DIR, file)]) {
       if (!target.startsWith('..')) continue;
       bad.push(`${file} imports ${target}`);
     }
   }
   assert.deepEqual(bad, []);
+});
+
+test('packProblems names every missing render hook', () => {
+  for (const name of ['status', 'rulings', 'stack', 'started', 'retried']) {
+    const render = { ...superagent.render };
+    delete render[name];
+    assert.ok(packProblems({ ...superagent, render }).includes(`it has no render.${name}()`), name);
+  }
+  assert.match(packProblems({}).join('\n'), /it has no render\.status\(\)/);
 });
 
 test('the superagent pack meets the engine interface and loads by default', async () => {

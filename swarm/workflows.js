@@ -18,33 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ENGINE_API } from './pack-api.js';
 import { installEngineApi } from './engine-api.js';
 
-/**
- * @typedef {any} Store
- * @typedef {object} WorkflowPack
- * @property {string} id
- * @property {string} version
- * @property {number} engine the engine API major version the pack was built for
- * @property {'git' | 'files'} artifacts
- * @property {string[]} agents agents a node must offer for this pack's jobs
- * @property {(abs: string, o: { insideRepo: (p: string) => string }) => any} readPlan
- * @property {(o: { exchange: string, runId: string, baseSha: string, plan: any }) => Promise<{ runSha: string, init: object, summary: Record<string, unknown> }>} prepareRun
- * @property {(summary: any) => string} describeStart
- * @property {(swarm: any) => object} runOptions
- * @property {(store: Store, at: number, o: any) => void} initRun
- * @property {(store: Store, job: any) => boolean} claimConflict
- * @property {(store: Store, at: number, job: any, nodeId: string) => any} prepareLease
- * @property {(o: { store: Store, at: number, job: any, result: any }) => void} applyResult
- * @property {(store: Store, at: number, job: any, why: string) => void} onJobFailed
- * @property {(store: Store, at: number, runId: string) => void} cancelRun
- * @property {(store: Store, at: number, runId: string) => void} afterResume
- * @property {(store: Store, run: any) => { leased: any[] } & Record<string, unknown>} describeRun
- * @property {(store: Store, at: number, id: string) => any} retry
- * @property {(o: any) => { kick: () => Promise<void>, idle: () => Promise<unknown>, whenIdle: <T>(fn: () => T) => Promise<T> }} createIntegrator
- * @property {(o: { store: Store, repoRoot: string, exchange: string, runId: string }) => Promise<any>} stack
- * @property {(run: any, at: number, version: number) => any} panelSnapshot
- * @property {(job: any, ctx: any, signal?: AbortSignal) => Promise<any>} runJob
- * @property {{ status: (status: any, o?: any) => string, rulings: (run: any) => string, stack: (stack: any) => string, started: (r: any) => string, retried: (r: any) => string }} render
- */
+/** The pack interface, defined once in the facade packs import. @typedef {import('./pack-api.js').WorkflowPack} WorkflowPack */
 
 /**
  * Where a superagent install with its swarm pack may be, in the order they
@@ -125,6 +99,9 @@ const REQUIRED = [
   'runJob',
 ];
 
+/** The render hooks every pack must have (the CLI calls these). */
+const RENDER = ['status', 'rulings', 'stack', 'started', 'retried'];
+
 export class PackError extends Error {}
 
 /**
@@ -142,6 +119,8 @@ export const packProblems = (pack) => {
     );
   for (const name of REQUIRED)
     if (typeof pack[name] !== 'function') problems.push(`it has no ${name}()`);
+  for (const name of RENDER)
+    if (typeof pack.render?.[name] !== 'function') problems.push(`it has no render.${name}()`);
   if (!Array.isArray(pack.agents)) problems.push('it lists no agents');
   return problems;
 };

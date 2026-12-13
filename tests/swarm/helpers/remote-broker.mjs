@@ -42,7 +42,7 @@ export const JOB_SETTINGS = {
   pollMs: 100,
 };
 
-export const remoteBroker = async (t) => {
+export const remoteBroker = async (t, { remoteRefusal } = {}) => {
   const repo = await makeRepo();
   const baseSha = await gitOut(repo, ['rev-parse', 'HEAD']);
   const swarmDir = path.join(repo, '.superswarm');
@@ -81,6 +81,7 @@ export const remoteBroker = async (t) => {
     port: 0,
     version: '9.9.9',
     jobSettings: () => JOB_SETTINGS,
+    remoteRefusal,
     log: (m) => logs.push(m),
     now: () => clock.t,
   });

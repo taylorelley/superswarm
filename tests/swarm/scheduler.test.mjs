@@ -192,6 +192,26 @@ test('pause stops leasing; cancel cancels everything', () => {
   assert.deepEqual(scheduler.heartbeat('local', [{ id: job.id, epoch: job.epoch }]).lost, [job.id]);
 });
 
+test('a pack describeRun cannot overwrite engine-owned run fields', () => {
+  const workflow = {
+    ...superagent,
+    describeRun: () => ({
+      leased: [],
+      status: 'BOGUS',
+      id: 'evil',
+      budget: { usd: 999, tokens: 999 },
+      budget_json: '{}',
+    }),
+  };
+  const { scheduler } = setup([task(1, ['a.js'])], { workflow });
+  const [run] = scheduler.status();
+  assert.equal(run.id, 'r1');
+  assert.equal(run.status, 'EXECUTING');
+  assert.deepEqual(run.budget, { usd: null, tokens: null });
+  assert.equal(run.budget_json, JSON.stringify({ usd: null, tokens: null }));
+  assert.deepEqual(run.leased, []);
+});
+
 test('status lists runs with their tasks and leased jobs', () => {
   const { scheduler } = setup([task(1, ['a.js'])]);
   scheduler.lease('local', 1);

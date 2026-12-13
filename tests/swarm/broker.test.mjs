@@ -195,6 +195,69 @@ test('a run can be looked up by id, however many runs are newer', async (t) => {
   assert.equal(broker.run('latest').id, runId);
 });
 
+test('a pack cannot overwrite the broker-generated run id or branch at start', async (t) => {
+  const repo = await makeRepo();
+  writeFile(repo, 'docs/plan.md', PLAN);
+  await commitAll(repo, 'plan');
+  /** @type {any} */
+  let initRunArg;
+  const workflow = {
+    id: 'fake',
+    version: '1.0.0',
+    engine: 1,
+    artifacts: 'git',
+    agents: [],
+    readPlan: () => ({ title: 'Fake' }),
+    prepareRun: async (/** @type {any} */ { baseSha }) => ({
+      runSha: baseSha,
+      init: { runId: 'evil', marker: 'kept' },
+      summary: { runId: 'evil', branch: 'evil', detail: 'kept too' },
+    }),
+    describeStart: () => 'started',
+    runOptions: () => ({}),
+    initRun: (/** @type {any} */ _store, /** @type {any} */ _at, /** @type {any} */ o) => {
+      initRunArg = o;
+    },
+    claimConflict: () => false,
+    prepareLease: (_store, _at, job) => job.input,
+    applyResult: () => {},
+    onJobFailed: () => {},
+    cancelRun: () => {},
+    afterResume: () => {},
+    describeRun: () => ({ leased: [] }),
+    retry: () => ({}),
+    createIntegrator: () => ({
+      kick: async () => {},
+      idle: async () => {},
+      whenIdle: async (/** @type {any} */ fn) => fn(),
+    }),
+    stack: async () => [],
+    panelSnapshot: () => ({ version: 1 }),
+    runJob: async () => ({}),
+    render: {},
+  };
+  const settings = resolveSettings({
+    projectFile: { swarm: { verify: 'node -e "process.exit(0)"', home: tmpDir('swarm-home') } },
+  });
+  const broker = await createBroker({
+    repoRoot: repo,
+    settings,
+    runnerFactory: createRunner,
+    workflow,
+    tickMs: 50,
+  });
+  t.after(() => broker.stop());
+  const started = await broker.startRun({ planPath: 'docs/plan.md' });
+  assert.match(started.runId, /^plan-[0-9a-f]{6}$/);
+  assert.equal(started.branch, `swarm/${started.runId}`);
+  assert.equal(started.detail, 'kept too', 'other summary fields survive');
+  assert.equal(initRunArg.runId, started.runId, 'initRun sees the broker-generated id');
+  assert.equal(initRunArg.marker, 'kept', 'other init fields survive');
+  assert.equal(broker.run(started.runId).id, started.runId);
+  assert.equal(broker.status().runs[0].id, started.runId);
+  assert.throws(() => broker.run('evil'), /no run evil/);
+});
+
 test('budget amounts must be finite numbers of at least zero', async (t) => {
   const { post } = await withHttp(t);
   for (const budget of [{ usd: -1 }, { usd: 'lots' }, { tokens: 'Infinity' }, { tokens: -5 }]) {

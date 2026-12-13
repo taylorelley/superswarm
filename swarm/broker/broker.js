@@ -63,7 +63,7 @@ export const clearStaleGitLocks = (gitDir) => {
  *   repoRoot: string,
  *   settings: any,
  *   runnerFactory: (swarm: any) => { run: (req: any) => Promise<any> },
- *   workflow?: import('../workflows.js').WorkflowPack,
+ *   workflow?: import('../pack-api.js').WorkflowPack,
  *   log?: (msg: string) => void,
  *   now?: () => number,
  *   tickMs?: number,
@@ -178,6 +178,26 @@ export const createBroker = async ({
     await daemon.start();
   };
 
+  /**
+   * Why remote nodes must be refused, or null when they may join. A pack
+   * configured by module path (`swarm.packs.<id>`) exists only on this
+   * machine, and the broker sends a node only the pack's id: the node
+   * would run a different (bundled) pack that happens to share the id, or
+   * fail outright. Fail closed instead. The check is on the configured
+   * string, so it holds even when the pack was injected programmatically.
+   * @returns {string | null}
+   */
+  const remoteRefusal = () =>
+    typeof swarm.packs?.[workflow.id] === 'string'
+      ? `remote nodes cannot run workflow pack "${workflow.id}": it is configured by module path in swarm.packs.${workflow.id} on the broker, which a remote node cannot load. Use a bundled pack for remote nodes, or remove swarm.packs.${workflow.id}.`
+      : null;
+
+  /** Refuse to listen for remote nodes (403) when `remoteRefusal` says why. */
+  const refuseRemote = () => {
+    const why = remoteRefusal();
+    if (why) throw Object.assign(new Error(why), { status: 403 });
+  };
+
   /** The job settings a remote node gets at register: the repository's, not its own. */
   const jobSettings = () => ({
     workflow: workflow.id,
@@ -199,6 +219,7 @@ export const createBroker = async ({
   let remote = null;
   /** Listen for remote nodes on `host:port`, replacing any earlier listener. @param {string} host @param {number} port */
   const listenRemote = async (host, port) => {
+    refuseRemote();
     if (remote && remote.host === host && remote.port === port) return remote;
     const tlsFiles = ensureCert(swarmDir, [host]);
     if (tlsFiles.created && remote)
@@ -217,6 +238,7 @@ export const createBroker = async ({
       port,
       version: packageVersion(),
       jobSettings,
+      remoteRefusal,
       onChange: () => onChange(),
       log,
       now,
@@ -356,8 +378,8 @@ export const createBroker = async ({
         await git(repoRoot, ['symbolic-ref', '--short', '-q', 'HEAD'], { allowFail: true })
       ).stdout.trim() || null;
     scheduler.createRun({
-      runId,
       ...init,
+      runId,
       planPath: rel,
       baseSha,
       runSha,
@@ -371,7 +393,7 @@ export const createBroker = async ({
     idleSince = now();
     onChange();
     log(`run ${runId} started from ${baseSha.slice(0, 10)}: ${workflow.describeStart(summary)}`);
-    return { runId, branch: runBranch(runId), ...summary, warnings };
+    return { ...summary, runId, branch: runBranch(runId), warnings };
   };
 
   /** @param {string} runId */
