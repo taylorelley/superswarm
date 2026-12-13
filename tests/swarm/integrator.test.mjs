@@ -4,8 +4,8 @@ import path from 'node:path';
 import { git, gitOut } from '../../swarm/git.js';
 import { openStore } from '../../swarm/store.js';
 import { createScheduler } from '../../swarm/scheduler.js';
-import superagent from '../../packs/superagent/index.js';
-import { applyJobResult } from '../../packs/superagent/transitions.js';
+import superagent from '#superagent-pack/index.js';
+import { applyJobResult } from '#superagent-pack/transitions.js';
 import {
   ensureExchange,
   fetchBase,
@@ -13,7 +13,7 @@ import {
   epicBranch,
   runBranch,
 } from '../../swarm/exchange.js';
-import { createIntegrator } from '../../packs/superagent/integrator.js';
+import { createIntegrator } from '#superagent-pack/integrator.js';
 import { createSemaphore } from '../../swarm/semaphore.js';
 import { makeRepo, writeFile, commitAll, tmpDir } from './helpers/git-fixture.mjs';
 
@@ -39,7 +39,7 @@ const setup = async (tasks, settings = {}) => {
   const repo = await makeRepo();
   writeFile(repo, 'shared.txt', 'one\ntwo\nthree\n');
   await commitAll(repo, 'base');
-  const swarmDir = path.join(tmpDir('swarm-int'), '.swarm');
+  const swarmDir = path.join(tmpDir('swarm-int'), '.superswarm');
   const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
   const baseSha = await fetchBase({ exchange, repoRoot: repo, runId: 'r1' });
   await createRunRefs({ exchange, runId: 'r1', baseSha, epicSlug: 'main' });

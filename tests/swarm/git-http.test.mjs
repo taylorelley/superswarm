@@ -85,7 +85,7 @@ test('the pre-receive hook lets a push update only its own job ref', () => {
 /** A plain-HTTP server whose every request goes to serveGit; `done` collects each call's outcome. */
 const gitServer = async (t, { push = true } = {}) => {
   const repo = await makeRepo();
-  const swarmDir = path.join(repo, '.swarm');
+  const swarmDir = path.join(repo, '.superswarm');
   fs.mkdirSync(swarmDir);
   await ensureExchange({ repoRoot: repo, swarmDir });
   const hooksDir = ensureGitHooks(swarmDir);

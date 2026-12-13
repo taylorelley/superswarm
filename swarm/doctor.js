@@ -9,8 +9,8 @@ import { hasOpenssl } from './remote/tls.js';
 import { readEnrollments, certFileFor } from './remote/node.js';
 import { createRemoteClient } from './remote/client.js';
 import { PROTOCOL, upgradeCommand } from './remote/protocol.js';
-import { homeDir } from './paths.js';
-import { loadWorkflow } from './workflows.js';
+import { homeDir, swarmDirFor, needsStateMigration, LEGACY_STATE_DIR } from './paths.js';
+import { loadWorkflow, packSource } from './workflows.js';
 
 /** @param {string} v @returns {number[]} */
 const parts = (v) => v.replace(/^v/, '').split('.').map(Number);
@@ -75,17 +75,39 @@ export const runDoctor = async ({ repoRoot, settings, workflow = null }) => {
     add('git', false, 'git is not on PATH');
   }
   add('repository', Boolean(repoRoot), repoRoot ?? 'not inside a git repository');
+  if (repoRoot && needsStateMigration(repoRoot))
+    add('state', false, `swarm state is still in ${LEGACY_STATE_DIR}/: run superswarm migrate`);
   const swarm = settings.swarm;
   add(
-    'swarm.enabled',
+    'enabled',
     swarm.enabled,
-    swarm.enabled ? 'on' : 'off (superagent.json, or the solo preset)',
+    swarm.enabled ? 'on' : 'off (superswarm.json, or SUPERSWARM_DISABLE)',
   );
+  if (settings.legacy?.length)
+    add(
+      'config',
+      true,
+      `read from superagent.json (${settings.legacy.join(', ')}); run superswarm migrate to move it to superswarm.json`,
+    );
   add(
-    'swarm.verify',
+    'verify',
     true,
     swarm.verify ? `"${swarm.verify}"` : 'not set: only per-task **Verify:** lines run',
   );
+
+  /** @type {import('./workflows.js').WorkflowPack | null} */
+  let pack = workflow;
+  if (!pack) {
+    try {
+      pack = await loadWorkflow(swarm, repoRoot ?? undefined);
+    } catch (error) {
+      add('workflow', false, /** @type {Error} */ (error).message);
+    }
+  }
+  if (pack) {
+    const from = packSource(pack);
+    add('workflow', true, `${pack.id} ${pack.version}${from ? ` from ${from}` : ''}`);
+  }
 
   if (swarm.runner !== 'opencode') {
     add('runner', true, `test runner module ${swarm.runner}`);
@@ -93,7 +115,7 @@ export const runDoctor = async ({ repoRoot, settings, workflow = null }) => {
     add(
       'opencode',
       false,
-      'swarm.opencode.url is not set: run `opencode serve` and set it (docs/swarm.md)',
+      'opencode.url is not set: run `opencode serve` and set it in superswarm.json (docs/swarm.md)',
     );
   } else {
     try {
@@ -103,7 +125,7 @@ export const runDoctor = async ({ repoRoot, settings, workflow = null }) => {
       });
       const agents = await runner.listAgents(repoRoot ?? process.cwd());
       const prefix = settings.agents?.prefix ?? '';
-      const wanted = workflow?.agents ?? (await loadWorkflow(swarm, repoRoot ?? undefined)).agents;
+      const wanted = pack?.agents ?? [];
       const missing = wanted.map((a) => `${prefix}${a}`).filter((a) => !agents.includes(a));
       add(
         'opencode',
@@ -117,7 +139,7 @@ export const runDoctor = async ({ repoRoot, settings, workflow = null }) => {
     }
   }
   if (repoRoot) {
-    const remote = fs.existsSync(path.join(repoRoot, '.swarm', 'remote.json'));
+    const remote = fs.existsSync(path.join(swarmDirFor(repoRoot), 'remote.json'));
     const openssl = hasOpenssl();
     add(
       'openssl',

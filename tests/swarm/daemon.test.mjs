@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore } from '../../swarm/store.js';
 import { createScheduler } from '../../swarm/scheduler.js';
-import superagent from '../../packs/superagent/index.js';
+import superagent from '#superagent-pack/index.js';
 import { createLocalClient } from '../../swarm/client-local.js';
 import { createNodeDaemon } from '../../swarm/node/daemon.js';
 
@@ -246,12 +246,18 @@ test('a lease answered after stop() launches nothing', async () => {
   assert.equal(daemon.activeCount(), 0);
 });
 
-/** A daemon whose complete() always fails as unreachable; `sends` counts the attempts. */
+/**
+ * A daemon whose complete() always fails as unreachable; `sends` counts the
+ * attempts. Its failure report is dropped, so the broker never queues the job
+ * again and only the one delivery is counted (a retry would send again, on
+ * its own schedule).
+ */
 const unreachableDaemon = (extra) => {
   const { client } = setup(1);
   const sends = { n: 0 };
   const down = {
     ...client,
+    fail: async () => ({}),
     complete: async () => {
       sends.n += 1;
       throw unreachable();

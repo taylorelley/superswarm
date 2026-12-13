@@ -20,8 +20,16 @@ only; Claude Code is not supported. What comes next is in the design spec,
 
 - Node 22.13 or later on `PATH` (the broker uses `node:sqlite`).
 - git 2.38 or later.
-- A running OpenCode server with superswarm installed as its plugin, so the
-  superagent roster (`implementer`, `task-reviewer`, …) exists there.
+- A running OpenCode server with superagent installed as its plugin (a
+  separate install: `opencode plugin add github:taylorelley/superagent`). It
+  brings the roster (`implementer`, `task-reviewer`, …) and the workflow pack
+  superswarm runs superagent plans with (`swarm-pack/` in superagent).
+  Superswarm finds the pack in the installed superagent: see
+  [Where the superagent pack comes from](#where-the-superagent-pack-comes-from).
+- For `/swarm`, the skill and the sidebar's Swarm section: superswarm
+  installed as an OpenCode plugin too
+  (`opencode plugin add github:taylorelley/superswarm`). The CLI works
+  without it (`npx superswarm`).
 - For remote nodes only: `openssl` on the broker's machine (it makes the
   broker's certificate once), and the same requirements on each node.
 
@@ -31,19 +39,23 @@ only; Claude Code is not supported. What comes next is in the design spec,
 
 1. Start an OpenCode server for your projects, for example
    `opencode serve --port 4096`.
-2. Tell superswarm where it is, in `.opencode/superagent.json` (project) or
-   `~/.config/opencode/superagent.json` (user):
+2. Tell superswarm where it is, in `superswarm.json` at the top of the
+   repository (project) or `~/.config/superswarm/superswarm.json` (user;
+   `$SUPERSWARM_CONFIG_DIR` moves it):
 
    ```json
    {
-     "swarm": {
-       "opencode": { "url": "http://127.0.0.1:4096" },
-       "verify": "npm test",
-       "setup": "npm ci",
-       "setupCache": ["node_modules"]
-     }
+     "opencode": { "url": "http://127.0.0.1:4096" },
+     "verify": "npm test",
+     "setup": "npm ci",
+     "setupCache": ["node_modules"]
    }
    ```
+
+   Set up before superswarm stood alone? Run `superswarm migrate`: it moves
+   `.swarm/` to `.superswarm/` and copies the `swarm` section of
+   `superagent.json` to `superswarm.json` (`--user` does the user file too).
+   Until then the old section is still read, and `doctor` says so.
 
    If the server needs auth, add it as headers:
    `"opencode": { "url": "…", "headers": { "authorization": "Basic …" } }`.
@@ -124,7 +136,7 @@ commit; that commit is the start of `swarm/<run>`. Then:
 2. **Planning.** An epic with a `**Plan:**` uses it. Otherwise a `PLAN_EPIC`
    job asks the epic's lead for a task plan, checks that it parses and that
    every file stays inside the epic's `Writes` and off the contracts, and has
-   `plan-reviewer` review it, for up to `swarm.planRounds` rounds. A plan that
+   `plan-reviewer` review it, for up to `planRounds` rounds. A plan that
    is still not approved escalates the epic to you. A `**Plan:**` you name is
    checked mechanically at start and is not reviewed by `plan-reviewer`; only
    a lead-written plan is.
@@ -152,12 +164,12 @@ node and in the broker):
   answers `revise_task`, `split_task`, `accept` (with a
   `<what> — <why> — <cost if wrong>` ruling), `contract_change` or
   `abort_epic`, as JSON between `<<<SWARM-DECISION` and
-  `SWARM-DECISION>>>`. A task gets at most `swarm.maxAdjudications` rulings;
+  `SWARM-DECISION>>>`. A task gets at most `maxAdjudications` rulings;
   infrastructure failures and epic-level failures come straight to you.
 - **`ARCHITECT_DECISION`**: a lead's `contract_change` request. On approval
   the merge queue commits the new contract files on the run branch and on
   every epic still planning or executing, checks each tree (the run tree with
-  `swarm.verify` and the `Verify` of every integrated epic), and only then
+  `verify` and the `Verify` of every integrated epic), and only then
   moves the branches; the task that asked starts again on top of the change.
   An epic already in final review meets the change when it integrates; if
   that merge conflicts only in contract files, the run branch's version wins.
@@ -171,7 +183,7 @@ lists (design spec §11).
 ### Budgets
 
 `superswarm start --budget-usd 20` (or `--budget-tokens`, or
-`swarm.budget` in `superagent.json`) caps a run's spend, from the cost and
+`budget` in `superswarm.json`) caps a run's spend, from the cost and
 tokens OpenCode reports per session. At 80% the run records a
 `BUDGET_WARNING`; at 100% it pauses: nothing new is leased, running jobs
 finish, and the merge queue keeps going. `superswarm resume --budget-usd +10`
@@ -198,11 +210,11 @@ For every task, in dependency order and critical path first:
    fork point (the epic tip when it was leased), and the task's write globs
    (its `Files:` list). The agent commits; nothing else touches the tree.
 2. **Gate.** Deterministic checks on the agent's commits: no file outside the
-   task's `Files:`, nothing under `.swarm/`, `.superagent/` or
-   `swarm.protected` (default `.github/**`), no merge commits, at most
-   `swarm.maxChangedFiles` files; then the task's `**Verify:**` command and
-   `swarm.verify`. A failure goes back to the same session up to
-   `swarm.gateRetries` times.
+   task's `Files:`, nothing under `.superswarm/`, `.superagent/` or
+   `protected` (default `.github/**`), no merge commits, at most
+   `maxChangedFiles` files; then the task's `**Verify:**` command and
+   `verify`. A failure goes back to the same session up to
+   `gateRetries` times.
 3. **Review.** A `task-reviewer` reads the commits and ends with
    `SWARM-VERDICT: approve` or `changes`.
 4. **Fix rounds,** superagent's policy: rounds 1–3 resume the implementer's
@@ -243,7 +255,7 @@ send it to yourself, not to a chat. `/swarm` will not make one, for that
 reason. `--uses N` lets N machines join with the same token.
 
 **On the remote machine**, with Node 22.13+, git 2.38+ and an OpenCode
-server running (`opencode serve --port 4096`, with superswarm as its plugin):
+server running (`opencode serve --port 4096`, with superagent as its plugin):
 
 ```bash
 npx github:taylorelley/superswarm join https://100.64.0.12:7420 --token <token>
@@ -252,15 +264,15 @@ npx github:taylorelley/superswarm join https://100.64.0.12:7420 --token <token>
 `join` checks git and OpenCode (it never installs anything), shows what it
 found (CPUs, memory, the agent-job slots it will offer) and asks before
 joining. Flags: `--name` (default: the hostname), `--max-jobs N`,
-`--opencode-url URL` (default: `swarm.opencode.url` from this machine's
-`superagent.json`, else `http://127.0.0.1:4096`), `--yes` to skip the
+`--opencode-url URL` (default: `opencode.url` from this machine's
+`superswarm.json`, else `http://127.0.0.1:4096`), `--yes` to skip the
 question. It then works in the foreground until Ctrl-C. Later,
 `superswarm node` starts it again with the saved credential. Keeping a node
 running across reboots (`--daemon`) is not built yet.
 
 **What a node gets.** The repository's swarm settings (`verify`, `setup`,
 `setupCache`, `protected`, …) come from the broker; the node's own
-`superagent.json` only supplies its OpenCode server. Jobs run commands on
+`superswarm.json` only supplies its OpenCode server. Jobs run commands on
 the node as the user who ran `join`, like the local node does (see
 [Headless permissions](#headless-permissions)).
 
@@ -315,36 +327,65 @@ push or lease, its jobs go back to the queue, and the node process stops.
   that runs a matching version. A node on a different release with the same
   protocol version works as usual.
 
-**Restarts.** The broker keeps its address in `.swarm/remote.json` and
+**Restarts.** The broker keeps its address in `.superswarm/remote.json` and
 listens there again when it next starts. Jobs a remote node holds get
-`swarm.restartGraceMs` (120 s) to report back before they are requeued, so a
+`restartGraceMs` (120 s) to report back before they are requeued, so a
 broker restart does not throw away their work. A node keeps retrying while
-the broker is down; remember the broker exits after `swarm.idleExitMinutes`
+the broker is down; remember the broker exits after `idleExitMinutes`
 with no run executing, and `superswarm status` starts it again.
+
+## Where the superagent pack comes from
+
+Superswarm has no workflow of its own. Superagent plans run with the
+superagent workflow pack, which ships with superagent (`swarm-pack/`) so it
+always matches your superagent. Superswarm uses the first of:
+
+1. `packs.superagent` in `superswarm.json`: a path to a superagent directory
+   or to its `swarm-pack/index.js`. When it is set, nothing else is tried.
+2. The `SUPERSWARM_SUPERAGENT_PACK` environment variable: the same.
+3. `node_modules/superagent` in OpenCode's config directory
+   (`$OPENCODE_CONFIG_DIR`, default `~/.config/opencode`), where superagent's
+   install guide puts an npm install.
+4. `opencode/node_modules/superagent` in your cache directory
+   (`$XDG_CACHE_HOME`, default `~/.cache`), OpenCode's plugin cache. If
+   `doctor` does not find superagent installed with `opencode plugin add`,
+   set `packs.superagent` to where it is.
+5. `.deps/superagent` in superswarm's own package (the tests use this).
+
+`superswarm doctor` shows the pack it loaded (`workflow: superagent
+<version> from <path>`), or every place it looked. A broker keeps the pack
+version it started with; after you update superagent, restart the broker
+(`superswarm stop`, then start it again) and each run moves to the new version
+once none of its jobs is running. Remote nodes need superagent too, at the
+same version: a node with another version gets no jobs.
 
 ## Where state lives
 
 | Path | What |
 |---|---|
-| `.swarm/swarm.db` | The blackboard (SQLite). Only the broker writes it. |
-| `.swarm/exchange.git` | A bare clone holding every swarm ref. |
-| `.swarm/integration/` | Merge-queue worktrees. |
-| `.swarm/broker.json`, `broker.lock`, `broker.log` | The running broker's port and token (mode 0600), its pid, its log. |
-| `.swarm/panel.json` | A summary of the latest run, for the sidebar panel's Swarm section. |
-| `.swarm/secret`, `.swarm/tls/` | The key join tokens are signed with, and the broker's certificate and key (mode 0600). |
-| `.swarm/remote.json`, `.swarm/hooks/` | Where remote nodes connect; the hook that limits their pushes. |
-| `~/.superswarm/` (`swarm.home`, `$SUPERSWARM_HOME`) | The node's partial-clone cache, job worktrees and setup cache. On a remote node, also `enrollments/`: its credential and the broker's pinned certificate (mode 0600). |
+| `.superswarm/swarm.db` | The blackboard (SQLite). Only the broker writes it. |
+| `.superswarm/exchange.git` | A bare clone holding every swarm ref. |
+| `.superswarm/integration/` | Merge-queue worktrees. |
+| `.superswarm/broker.json`, `broker.lock`, `broker.log` | The running broker's port and token (mode 0600), its pid, its log. |
+| `.superswarm/panel.json` | A summary of the latest run, for the sidebar panel's Swarm section. |
+| `.superswarm/secret`, `.superswarm/tls/` | The key join tokens are signed with, and the broker's certificate and key (mode 0600). |
+| `.superswarm/remote.json`, `.superswarm/hooks/` | Where remote nodes connect; the hook that limits their pushes. |
+| `~/.superswarm/` (`home`, `$SUPERSWARM_HOME`) | The node's partial-clone cache, job worktrees and setup cache. On a remote node, also `enrollments/`: its credential and the broker's pinned certificate (mode 0600). |
 
-`.swarm/` ignores itself. Delete it to forget every run (stop the broker
-first).
+`.superswarm/` ignores itself. Delete it to forget every run (stop the
+broker first).
 
 ## Settings
 
-All under `swarm` in `superagent.json`:
+All top level in `superswarm.json` (comments and trailing commas allowed;
+`superswarm.jsonc` works too). The project file wins over the user file.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | Offer `/swarm` and the skill (off under the `solo` preset). |
+| `enabled` | `true` | Offer `/swarm` and the skill. `SUPERSWARM_DISABLE=1` turns it off. |
+| `workflow` | `"superagent"` | The workflow pack runs use. |
+| `packs` | `{}` | Where a pack's module is, by id: a module file or a superagent directory, e.g. `{ "superagent": "../superagent" }`. Overrides the search in [Where the superagent pack comes from](#where-the-superagent-pack-comes-from). |
+| `agentPrefix` | `""` | Prefix your host puts on agent names (superagent's `agents.prefix`). |
 | `verify` | `null` | Check run on every task and merged tree. |
 | `setup` | `null` | Run in each fresh worktree before checks, e.g. `npm ci`. |
 | `setupCache` | `[]` | Directories `setup` produces, reused across worktrees, keyed by `setupKeyFiles`. |
@@ -353,11 +394,11 @@ All under `swarm` in `superagent.json`:
 | `maxAgentJobs` | `4` | Concurrent agent jobs on this machine. |
 | `maxVerify` | half the cores | Concurrent check commands. |
 | `gateRetries` | `2` | In-session retries after a failed gate. |
-| `deadlines` | `IMPLEMENT`/`FIX` 45, reviews 15, final review 30, `FINAL_FIX` 45, `PLAN_EPIC` 30, `ADJUDICATE`/`ARCHITECT_DECISION` 20 | Minutes per job. A write job past its deadline ends as a fix round; any other job is retried. |
+| `deadlines` | from the pack; superagent's: `IMPLEMENT`/`FIX` 45, reviews 15, final review 30, `FINAL_FIX` 45, `PLAN_EPIC` 30, `ADJUDICATE`/`ARCHITECT_DECISION` 20 | Minutes per job. A write job past its deadline ends as a fix round; any other job is retried. |
 | `budget` | `{ "usd": null, "tokens": null }` | Default cap per run; `start --budget-usd/--budget-tokens` overrides. |
-| `adjudicate` | `true` | Send escalated tasks to the lead before a human. |
-| `maxAdjudications` | `2` | Lead rulings per task before it waits for a human. |
-| `planRounds` | `3` | Plan-reviewer rounds for a lead's epic plan. |
+| `adjudicate` | `true` | Superagent pack: send escalated tasks to the lead before a human. |
+| `maxAdjudications` | `2` | Superagent pack: lead rulings per task before it waits for a human. |
+| `planRounds` | `3` | Superagent pack: plan-reviewer rounds for a lead's epic plan. |
 | `leaseMs`, `heartbeatMs`, `restartGraceMs` | 90 s, 30 s, 120 s | Lease timing. |
 | `idleExitMinutes` | `15` | The broker exits after this long with no run executing. |
 | `opencode.url`, `opencode.headers` | `null`, `{}` | The OpenCode server workers run on. |
@@ -374,7 +415,7 @@ user you are comfortable giving that to.
 ## Troubleshooting
 
 - **`the superswarm broker did not start`**: the message quotes
-  `.swarm/broker.log`. A stale broker after a crash is detected and
+  `.superswarm/broker.log`. A stale broker after a crash is detected and
   replaced automatically.
 - **Tasks escalate with `infrastructure: …`**: the worker could not run the
   job repeatedly (the 4th failed attempt escalates), usually because the OpenCode server is down or the URL is

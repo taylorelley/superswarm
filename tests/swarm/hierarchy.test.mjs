@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { openStore } from '../../swarm/store.js';
 import { checkBudget, insertJob } from '../../swarm/records.js';
 import { createScheduler } from '../../swarm/scheduler.js';
-import superagent from '../../packs/superagent/index.js';
+import superagent from '#superagent-pack/index.js';
 import {
   applyJobResult,
   applyMergeResult,
@@ -11,7 +11,7 @@ import {
   applyContractResult,
   nextContractChange,
   retryEntity,
-} from '../../packs/superagent/transitions.js';
+} from '#superagent-pack/transitions.js';
 
 const SHA = (c) => c.repeat(40);
 const task = (n, writeGlobs, deps = []) => ({

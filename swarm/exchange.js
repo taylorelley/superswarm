@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * The exchange repo: a bare clone under `.swarm/` that holds every swarm
+ * The exchange repo: a bare clone under `.superswarm/` that holds every swarm
  * ref. Nodes fetch from and push to it; the user's own repository is only
  * ever written by `syncBack`, and only the `swarm/<run>` branch.
  */

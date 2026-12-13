@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { openStore } from '../../swarm/store.js';
 import { DatabaseSync } from 'node:sqlite';
-import { SCHEMA_SQL, SCHEMA_VERSION } from '../../swarm/schema.js';
+import { SCHEMA_SQL, SCHEMA_VERSION, MIGRATIONS } from '../../swarm/schema.js';
 import { newId } from '../../swarm/ids.js';
 
 const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-store-')), 'swarm.db');
@@ -100,7 +100,10 @@ test('a version 1 database is migrated in place and keeps its rows', () => {
   );
   v1.close();
   const store = openStore(file);
-  assert.equal(store.get("SELECT value FROM meta WHERE key = 'schema_version'").value, '3');
+  assert.equal(
+    store.get("SELECT value FROM meta WHERE key = 'schema_version'").value,
+    String(SCHEMA_VERSION),
+  );
   const run = store.get("SELECT * FROM runs WHERE id = 'r1'");
   assert.equal(run.status, 'DONE');
   assert.equal(run.budget_warned, 0);
@@ -116,11 +119,57 @@ test('a version 1 database is migrated in place and keeps its rows', () => {
   assert.deepEqual(store.all('SELECT * FROM invites'), []);
   store.close();
   const again = openStore(file);
-  assert.equal(again.get("SELECT value FROM meta WHERE key = 'schema_version'").value, '3');
+  assert.equal(
+    again.get("SELECT value FROM meta WHERE key = 'schema_version'").value,
+    String(SCHEMA_VERSION),
+  );
   again.close();
 });
 
 test('newId has a prefix and 12 hex characters', () => {
   assert.match(newId('job'), /^job_[0-9a-f]{12}$/);
   assert.notEqual(newId('job'), newId('job'));
+});
+
+test("schema 4 keeps a version 3 database's rows and lets packs name their own states", () => {
+  const file = tmpFile();
+  const old = new DatabaseSync(file);
+  old.exec(SCHEMA_SQL);
+  for (const v of [2, 3]) for (const statement of MIGRATIONS[v]) old.exec(statement);
+  old.exec("INSERT INTO meta VALUES ('schema_version', '3')");
+  old.exec(`INSERT INTO runs (id, plan_path, base_sha, run_branch, status, created_at, updated_at)
+            VALUES ('r1', 'p.md', 'abc', 'swarm/r1', 'EXECUTING', 1, 1)`);
+  old.exec(`INSERT INTO epics (id, run_id, slug, title, branch, fork_sha, tip_sha, status, updated_at)
+            VALUES ('e1', 'r1', 'main', 'Main', 'b', 'abc', 'abc', 'EXECUTING', 1)`);
+  old.exec(`INSERT INTO tasks (id, run_id, epic_id, n, title, brief, write_globs, status, updated_at)
+            VALUES ('t1', 'r1', 'e1', 1, 'T', 'B', '[]', 'MERGED', 1)`);
+  old.exec(`INSERT INTO jobs (id, run_id, epic_id, task_id, kind, agent, status, input_json, created_at, updated_at)
+            VALUES ('j1', 'r1', 'e1', 't1', 'IMPLEMENT', 'implementer', 'DONE', '{}', 1, 1)`);
+  old.close();
+
+  const store = openStore(file);
+  assert.equal(store.get("SELECT value FROM meta WHERE key = 'schema_version'").value, '4');
+  assert.equal(store.get('SELECT status FROM tasks WHERE id = ?', 't1').status, 'MERGED');
+  assert.equal(store.get('SELECT kind FROM jobs WHERE id = ?', 'j1').kind, 'IMPLEMENT');
+  assert.deepEqual(
+    { ...store.get('SELECT workflow, workflow_version FROM runs WHERE id = ?', 'r1') },
+    { workflow: 'superagent', workflow_version: null },
+  );
+  // A pack's own job kind and states are accepted now; run states are still checked.
+  store.run(
+    `INSERT INTO jobs (id, run_id, kind, agent, status, input_json, created_at, updated_at)
+     VALUES ('j2', 'r1', 'DRAFT', 'analyst', 'READY', '{}', 1, 1)`,
+  );
+  store.run("UPDATE tasks SET status = 'REVISING' WHERE id = 't1'");
+  assert.throws(() => store.run("UPDATE runs SET status = 'NAPPING' WHERE id = 'r1'"), /CHECK/);
+  // References are still enforced after the rebuild.
+  assert.throws(
+    () =>
+      store.run(
+        `INSERT INTO tasks (id, run_id, epic_id, n, title, brief, write_globs, status, updated_at)
+         VALUES ('t2', 'r1', 'nope', 2, 'T', 'B', '[]', 'READY', 1)`,
+      ),
+    /FOREIGN KEY/,
+  );
+  store.close();
 });

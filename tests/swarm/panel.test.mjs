@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { panelSnapshot } from '../../packs/superagent/runs.js';
+import { panelSnapshot } from '#superagent-pack/runs.js';
 import {
   writePanelSnapshot,
   readPanelSnapshot,
@@ -10,7 +10,7 @@ import {
   panelExpired,
   FINISHED_VISIBLE_MS,
 } from '../../swarm/panel.js';
-import { renderPanel } from '../../core/panel.js';
+import { renderPanel } from '../../plugin/panel.js';
 import { tmpDir } from './helpers/git-fixture.mjs';
 
 const RUN = {
@@ -63,7 +63,7 @@ test('panelSnapshot summarises the latest run', () => {
 
 test('the snapshot file is rewritten only when the run changes', () => {
   const dir = tmpDir('swarm-panel');
-  const swarmDir = path.join(dir, '.swarm');
+  const swarmDir = path.join(dir, '.superswarm');
   fs.mkdirSync(swarmDir);
   assert.equal(writePanelSnapshot(swarmDir, panelSnapshot(RUN, 1)), true);
   assert.equal(writePanelSnapshot(swarmDir, panelSnapshot(RUN, 2)), false, 'only the time moved');
@@ -74,7 +74,7 @@ test('the snapshot file is rewritten only when the run changes', () => {
 
 test('a corrupt existing snapshot file is rewritten', () => {
   const dir = tmpDir('swarm-panel');
-  const swarmDir = path.join(dir, '.swarm');
+  const swarmDir = path.join(dir, '.superswarm');
   fs.mkdirSync(swarmDir);
   fs.writeFileSync(path.join(swarmDir, 'panel.json'), '{"version":');
   assert.equal(writePanelSnapshot(swarmDir, panelSnapshot(RUN, 1)), true);
@@ -83,8 +83,11 @@ test('a corrupt existing snapshot file is rewritten', () => {
 
 test('a run that finished long ago leaves the panel', () => {
   const dir = tmpDir('swarm-panel-old');
-  fs.mkdirSync(path.join(dir, '.swarm'));
-  writePanelSnapshot(path.join(dir, '.swarm'), panelSnapshot({ ...RUN, status: 'DONE' }, 1_000));
+  fs.mkdirSync(path.join(dir, '.superswarm'));
+  writePanelSnapshot(
+    path.join(dir, '.superswarm'),
+    panelSnapshot({ ...RUN, status: 'DONE' }, 1_000),
+  );
   assert.equal(readPanelSnapshot(dir, 2_000).status, 'DONE');
   assert.equal(readPanelSnapshot(dir, 1_000 + FINISHED_VISIBLE_MS + 1), null);
   // The TUI holds a snapshot it already read; it expires without a file change.
@@ -139,21 +142,19 @@ const texts = (node, out = []) => {
 
 test('the sidebar panel shows a Swarm section only when there is a run', () => {
   const theme = { text: 't', textMuted: 'm', accent: 'a', success: 's', warning: 'w' };
-  const without = texts(renderPanel({ theme, now: 1 }, factory()));
-  assert.ok(!without.includes('Swarm'));
-  const withRun = texts(
-    renderPanel({ theme, now: 1, swarm: swarmPanelRows(panelSnapshot(RUN, 1)) }, factory()),
-  );
-  const at = withRun.indexOf('Swarm');
-  assert.ok(at >= 0, JSON.stringify(withRun));
-  assert.ok(at < withRun.indexOf('Subagents'), 'the Swarm section comes before Subagents');
+  assert.deepEqual(renderPanel({ theme, swarm: null }, factory()), []);
+  const withRun = renderPanel(
+    { theme, swarm: swarmPanelRows(panelSnapshot(RUN, 1)) },
+    factory(),
+  ).flatMap((node) => texts(node));
+  assert.equal(withRun[0], 'Swarm', JSON.stringify(withRun));
   for (const want of ['shop-1a2b3c', 'EXECUTING', 'api', '0/2 executing', '$1.25/$20']) {
     assert.ok(withRun.includes(want), `missing ${want}`);
   }
 });
 
 test('the rulings output shows findings a final re-review left', async () => {
-  const { renderRulings } = await import('../../packs/superagent/render.js');
+  const { renderRulings } = await import('#superagent-pack/render.js');
   const out = renderRulings({
     id: 'r1',
     rulings: [

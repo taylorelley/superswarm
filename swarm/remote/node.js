@@ -270,8 +270,13 @@ export const runRemoteNode = async ({
     // Finished work survives a broker restart: keep pushing while it is down.
     pushRetryMs: 10 * 60_000,
   });
-  // The broker names its workflow; this node runs that pack's jobs.
+  // The broker names its workflow; this node runs that pack's jobs, and
+  // tells the broker which version, which leases only to a matching node.
   const workflow = given ?? (await loadWorkflow({ workflow: settings().workflow }));
+  info.versions = { ...info.versions, packs: { [workflow.id]: workflow.version } };
+  await client.register(info).catch((error) => {
+    if (fatal(error)) throw error;
+  });
   const runner = runnerFactory({ runner: e.runner, opencode: e.opencode });
   const ctx = {
     runner,

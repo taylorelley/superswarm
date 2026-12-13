@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore } from '../../swarm/store.js';
 import { createScheduler } from '../../swarm/scheduler.js';
-import superagent from '../../packs/superagent/index.js';
+import superagent from '#superagent-pack/index.js';
 import {
   applyJobResult,
   applyMergeResult,
@@ -10,7 +10,7 @@ import {
   retryEntity,
   nextMergeCandidate,
   nextIntegration,
-} from '../../packs/superagent/transitions.js';
+} from '#superagent-pack/transitions.js';
 
 const SHA = (c) => c.repeat(40);
 const task = (n, writeGlobs, deps = []) => ({

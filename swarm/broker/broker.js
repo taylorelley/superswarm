@@ -13,6 +13,7 @@ import { openStore } from '../store.js';
 import { writePanelSnapshot, PANEL_VERSION } from '../panel.js';
 import { createScheduler, newRunId, LOCAL_NODE_ID } from '../scheduler.js';
 import { loadWorkflow } from '../workflows.js';
+import { withPackDefaults } from '../config.js';
 import { ensureExchange, fetchBase, syncBack, runBranch } from '../exchange.js';
 import { createSemaphore } from '../semaphore.js';
 import { createLocalClient } from '../client-local.js';
@@ -79,8 +80,8 @@ export const createBroker = async ({
   tickMs = 5000,
   onIdle = () => {},
 }) => {
-  const swarm = settings.swarm;
-  const workflow = given ?? (await loadWorkflow(swarm, repoRoot));
+  const workflow = given ?? (await loadWorkflow(settings.swarm, repoRoot));
+  const swarm = withPackDefaults(settings.swarm, workflow);
   const swarmDir = ensureSwarmDir(repoRoot);
   const store = openStore(path.join(swarmDir, 'swarm.db'));
   const scheduler = createScheduler({
@@ -91,6 +92,8 @@ export const createBroker = async ({
     deadlinesMin: swarm.deadlines,
   });
   const recovered = scheduler.recoverAfterRestart(swarm.restartGraceMs);
+  const adopted = scheduler.adoptPackVersion();
+  if (adopted) log(`${adopted} run(s) moved to workflow pack ${workflow.id} ${workflow.version}`);
   if (recovered.requeued) log(`requeued ${recovered.requeued} job(s) the last broker left running`);
 
   const exchange = await ensureExchange({ repoRoot, swarmDir });
@@ -161,7 +164,11 @@ export const createBroker = async ({
         isLocal: true,
         maxAgentJobs: swarm.maxAgentJobs,
         maxVerify,
-        versions: { superswarm: packageVersion(), node: process.version },
+        versions: {
+          superswarm: packageVersion(),
+          node: process.version,
+          packs: { [workflow.id]: workflow.version },
+        },
       },
       maxAgentJobs: swarm.maxAgentJobs,
       heartbeatMs: swarm.heartbeatMs,
@@ -175,14 +182,18 @@ export const createBroker = async ({
    * Why remote nodes must be refused, or null when they may join. A pack
    * configured by module path (`swarm.packs.<id>`) exists only on this
    * machine, and the broker sends a node only the pack's id: the node
-   * would run a different (bundled) pack that happens to share the id, or
-   * fail outright. Fail closed instead. The check is on the configured
-   * string, so it holds even when the pack was injected programmatically.
+   * would run a different pack it finds by id alone (whose version may
+   * even match while its code does not), or fail outright. Fail closed
+   * instead. The check is on the configured string — the same test
+   * `findPack` makes first — so it holds even when the pack was injected
+   * programmatically. A pack found by id in the usual places needs no
+   * refusal: the node reports its version at register and leases only
+   * to a node running the same one (scheduler `runsSamePack`).
    * @returns {string | null}
    */
   const remoteRefusal = () =>
     typeof swarm.packs?.[workflow.id] === 'string'
-      ? `remote nodes cannot run workflow pack "${workflow.id}": it is configured by module path in swarm.packs.${workflow.id} on the broker, which a remote node cannot load. Use a bundled pack for remote nodes, or remove swarm.packs.${workflow.id}.`
+      ? `remote nodes cannot run workflow pack "${workflow.id}": it is configured by module path in swarm.packs.${workflow.id} on the broker, which a remote node cannot load. Remove swarm.packs.${workflow.id} so the pack is found by id on both machines, and ensure nodes run the same pack version.`
       : null;
 
   /** Refuse to listen for remote nodes (403) when `remoteRefusal` says why. */
@@ -194,6 +205,7 @@ export const createBroker = async ({
   /** The job settings a remote node gets at register: the repository's, not its own. */
   const jobSettings = () => ({
     workflow: workflow.id,
+    workflowVersion: workflow.version,
     verify: swarm.verify,
     setup: swarm.setup,
     setupCache: swarm.setupCache,
@@ -301,7 +313,7 @@ export const createBroker = async ({
   let idleSince = now();
   const timer = setInterval(() => {
     try {
-      if (scheduler.reap() > 0) onChange();
+      if (scheduler.reap() + scheduler.adoptPackVersion() > 0) onChange();
       else void integrator.kick().catch((error) => log(`merge queue: ${error.message}`));
       writePanel();
       if (executing()) idleSince = now();

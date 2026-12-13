@@ -77,14 +77,24 @@ const migrate = (db) => {
   const current = row ? Number(row.value) : 1;
   if (current > SCHEMA_VERSION) {
     throw new Error(
-      `.swarm/swarm.db uses schema ${current}, newer than this superswarm ` +
+      `.superswarm/swarm.db uses schema ${current}, newer than this superswarm ` +
         `(${SCHEMA_VERSION}); upgrade superswarm`,
     );
   }
+  if (current === SCHEMA_VERSION) return;
+  // Table rebuilds need foreign keys off, and the pragma is ignored inside a
+  // transaction; every step's result is checked before they go back on.
+  db.exec('PRAGMA foreign_keys = OFF');
   for (let version = current + 1; version <= SCHEMA_VERSION; version += 1) {
     db.exec('BEGIN IMMEDIATE');
     try {
-      for (const statement of MIGRATIONS[version] ?? []) db.exec(statement);
+      for (const step of MIGRATIONS[version] ?? []) {
+        if (typeof step === 'function') step(db);
+        else db.exec(step);
+      }
+      const broken = db.prepare('PRAGMA foreign_key_check').all();
+      if (broken.length)
+        throw new Error(`schema ${version} left ${broken.length} broken reference(s)`);
       db.prepare(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?) " +
           'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
@@ -92,7 +102,9 @@ const migrate = (db) => {
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
+      db.exec('PRAGMA foreign_keys = ON');
       throw error;
     }
   }
+  db.exec('PRAGMA foreign_keys = ON');
 };

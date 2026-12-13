@@ -116,6 +116,60 @@ export const createRemoteClient = ({
    * @returns {Promise<any>}
    */
   const request = (method, route, body) =>
+    pinnedSocket().then(
+      (socket) => send(socket, method, route, body),
+      (error) => Promise.reject(connectError(error)),
+    );
+
+  /**
+   * A TLS connection to the broker, checked against the pinned certificate
+   * before anything is sent on it. The check does not rely on Node calling
+   * `checkServerIdentity` (Node 22.13 does not for an IP address): the
+   * fingerprint is compared here, after the handshake.
+   * @returns {Promise<import('node:tls').TLSSocket>}
+   */
+  const pinnedSocket = () =>
+    new Promise((resolve, reject) => {
+      const socket = tls.connect({
+        ...endpoint(base),
+        ca: cert,
+        checkServerIdentity: () => undefined,
+      });
+      socket.setTimeout(timeoutMs, () =>
+        socket.destroy(new Error(`no answer from ${url} within ${timeoutMs / 1000}s`)),
+      );
+      socket.once('error', reject);
+      socket.once('secureConnect', () => {
+        socket.removeListener('error', reject);
+        socket.setTimeout(0);
+        const peer = socket.getPeerCertificate();
+        const seen = peer?.raw ? new crypto.X509Certificate(peer.raw).fingerprint256 : '(none)';
+        if (!socket.authorized || seen !== fingerprint) {
+          socket.destroy();
+          reject(
+            Object.assign(
+              new Error(
+                `the broker's certificate (${seen}) is not the one this node joined (${fingerprint})`,
+              ),
+              { pinMismatch: true },
+            ),
+          );
+        } else resolve(socket);
+      });
+    });
+
+  /** @param {any} error */
+  const connectError = (error) =>
+    error?.pinMismatch || CERT_CODES.has(error?.code)
+      ? wrongCertificate(url, error.message)
+      : unreachable(`cannot reach ${url}: ${error?.message}`);
+
+  /**
+   * @param {import('node:tls').TLSSocket} socket
+   * @param {string} method @param {string} route @param {unknown} [body]
+   * @returns {Promise<any>}
+   */
+  const send = (socket, method, route, body) =>
     new Promise((resolve, reject) => {
       const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
       const req = https.request(
@@ -123,16 +177,8 @@ export const createRemoteClient = ({
           ...endpoint(base),
           path: route,
           method,
-          ca: cert,
-          checkServerIdentity: (_host, peer) =>
-            peer.fingerprint256 === fingerprint
-              ? undefined
-              : Object.assign(
-                  new Error(
-                    `the broker's certificate (${peer.fingerprint256}) is not the one this node joined (${fingerprint})`,
-                  ),
-                  { pinMismatch: true },
-                ),
+          // With no agent and a createConnection, Node sends on this socket.
+          createConnection: () => socket,
           headers: {
             [PROTOCOL_HEADER]: String(PROTOCOL),
             ...(credential ? { authorization: `Bearer ${nodeId}.${credential}` } : {}),
@@ -174,14 +220,7 @@ export const createRemoteClient = ({
         req.destroy(new Error(`no answer from ${url} within ${timeoutMs / 1000}s`)),
       );
       req.on('error', (error) =>
-        reject(
-          error instanceof BrokerError
-            ? error
-            : /** @type {any} */ (error).pinMismatch ||
-                CERT_CODES.has(/** @type {any} */ (error).code)
-              ? wrongCertificate(url, error.message)
-              : unreachable(`cannot reach ${url}: ${error.message}`),
-        ),
+        reject(error instanceof BrokerError ? error : connectError(error)),
       );
       req.end(data);
     });

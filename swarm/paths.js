@@ -12,10 +12,20 @@ export const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.u
 export const packageVersion = () =>
   JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8')).version;
 
-/** The per-repository state directory. @param {string} repoRoot */
-export const swarmDirFor = (repoRoot) => path.join(repoRoot, '.swarm');
+/** The per-repository state directory's name. */
+export const STATE_DIR = '.superswarm';
+/** Where state lived before superswarm stood alone; `superswarm migrate` moves it. */
+export const LEGACY_STATE_DIR = '.swarm';
 
-/** Create `.swarm/`, ignored by git as a whole. @param {string} repoRoot */
+/** The per-repository state directory. @param {string} repoRoot */
+export const swarmDirFor = (repoRoot) => path.join(repoRoot, STATE_DIR);
+
+/** True when a repository still has state in the old place only. @param {string} repoRoot */
+export const needsStateMigration = (repoRoot) =>
+  fs.existsSync(path.join(repoRoot, LEGACY_STATE_DIR, 'swarm.db')) &&
+  !fs.existsSync(path.join(repoRoot, STATE_DIR, 'swarm.db'));
+
+/** Create `.superswarm/`, ignored by git as a whole. @param {string} repoRoot */
 export const ensureSwarmDir = (repoRoot) => {
   const dir = swarmDirFor(repoRoot);
   fs.mkdirSync(dir, { recursive: true });

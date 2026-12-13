@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePlan, PlanError, criticalPathLengths } from '../../packs/superagent/plan.js';
+import { parsePlan, PlanError, criticalPathLengths } from '#superagent-pack/plan.js';
 
 const PLAN = `# Demo Implementation Plan
 
