@@ -92,6 +92,8 @@ export const createBroker = async ({
     deadlinesMin: swarm.deadlines,
   });
   const recovered = scheduler.recoverAfterRestart(swarm.restartGraceMs);
+  const adopted = scheduler.adoptPackVersion();
+  if (adopted) log(`${adopted} run(s) moved to workflow pack ${workflow.id} ${workflow.version}`);
   if (recovered.requeued) log(`requeued ${recovered.requeued} job(s) the last broker left running`);
 
   const exchange = await ensureExchange({ repoRoot, swarmDir });
@@ -162,7 +164,11 @@ export const createBroker = async ({
         isLocal: true,
         maxAgentJobs: swarm.maxAgentJobs,
         maxVerify,
-        versions: { superswarm: packageVersion(), node: process.version },
+        versions: {
+          superswarm: packageVersion(),
+          node: process.version,
+          packs: { [workflow.id]: workflow.version },
+        },
       },
       maxAgentJobs: swarm.maxAgentJobs,
       heartbeatMs: swarm.heartbeatMs,
@@ -175,6 +181,7 @@ export const createBroker = async ({
   /** The job settings a remote node gets at register: the repository's, not its own. */
   const jobSettings = () => ({
     workflow: workflow.id,
+    workflowVersion: workflow.version,
     verify: swarm.verify,
     setup: swarm.setup,
     setupCache: swarm.setupCache,
@@ -280,7 +287,7 @@ export const createBroker = async ({
   let idleSince = now();
   const timer = setInterval(() => {
     try {
-      if (scheduler.reap() > 0) onChange();
+      if (scheduler.reap() + scheduler.adoptPackVersion() > 0) onChange();
       else void integrator.kick().catch((error) => log(`merge queue: ${error.message}`));
       writePanel();
       if (executing()) idleSince = now();

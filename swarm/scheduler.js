@@ -74,8 +74,9 @@ export const createScheduler = ({
     store.tx(() => {
       const at = now();
       store.run(
-        `INSERT INTO runs (id, plan_path, base_sha, base_ref, run_branch, status, budget_json, options_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'EXECUTING', ?, ?, ?, ?)`,
+        `INSERT INTO runs (id, plan_path, base_sha, base_ref, run_branch, status, budget_json, options_json,
+           workflow, workflow_version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'EXECUTING', ?, ?, ?, ?, ?, ?)`,
         runId,
         planPath,
         baseSha,
@@ -83,6 +84,8 @@ export const createScheduler = ({
         runBranch(runId),
         JSON.stringify({ usd: budget.usd ?? null, tokens: budget.tokens ?? null }),
         JSON.stringify(options),
+        workflow.id,
+        workflow.version,
         at,
         at,
       );
@@ -92,13 +95,53 @@ export const createScheduler = ({
       return runId;
     });
 
+  /**
+   * False when the node reports a different version of this broker's pack:
+   * its job runner might not produce what this pack's transitions read. A
+   * node that reports no pack version (a superswarm from before packs) is
+   * trusted, as before.
+   * @param {string} nodeId
+   */
+  const runsSamePack = (nodeId) => {
+    const row = store.get('SELECT versions_json FROM nodes WHERE id = ?', nodeId);
+    const theirs = row ? JSON.parse(row.versions_json)?.packs?.[workflow.id] : undefined;
+    return theirs === undefined || theirs === workflow.version;
+  };
+
+  /**
+   * Move every unfinished run of this pack that has nothing leased to the
+   * pack version this broker runs, recording the change. A run with jobs out
+   * moves at a later call, once they are back.
+   */
+  const adoptPackVersion = () =>
+    store.tx(() => {
+      const at = now();
+      const runs = store.all(
+        `SELECT id, workflow_version FROM runs r
+         WHERE workflow = ? AND (workflow_version IS NULL OR workflow_version != ?)
+           AND status NOT IN ('DONE', 'FAILED', 'CANCELLED')
+           AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.run_id = r.id AND j.status = 'LEASED')`,
+        workflow.id,
+        workflow.version,
+      );
+      for (const run of runs) {
+        setRun(store, at, run.id, { workflow_version: workflow.version });
+        emit(store, at, run.id, 'RUN', run.id, 'WORKFLOW_UPDATED', {
+          workflow: workflow.id,
+          from: run.workflow_version,
+          to: workflow.version,
+        });
+      }
+      return runs.length;
+    });
+
   /** @param {string} nodeId @param {number} capacity @returns {LeasedJob[]} */
   const lease = (nodeId, capacity) =>
     store.tx(() => {
       const at = now();
       // A poll is a sign of life even with nothing to lease.
       store.run('UPDATE nodes SET last_seen_at = ? WHERE id = ?', at, nodeId);
-      if (capacity <= 0) return [];
+      if (capacity <= 0 || !runsSamePack(nodeId)) return [];
       const rows = store.all(
         `SELECT j.* FROM jobs j JOIN runs r ON r.id = j.run_id
          WHERE j.status = 'READY' AND r.status = 'EXECUTING'
@@ -570,6 +613,7 @@ export const createScheduler = ({
 
   return {
     createRun,
+    adoptPackVersion,
     lease,
     heartbeat,
     complete,

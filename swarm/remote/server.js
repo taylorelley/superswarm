@@ -177,6 +177,12 @@ export const startRemoteServer = ({
         versions: body.versions ?? {},
       });
       log(`node ${node.name} connected (${body.versions?.superswarm ?? '?'})`);
+      const { workflow: workflowId, workflowVersion } = /** @type {any} */ (jobSettings());
+      const pack = body.versions?.packs?.[workflowId];
+      if (pack !== undefined && pack !== workflowVersion)
+        log(
+          `node ${node.name} runs workflow pack ${workflowId} ${pack}, not ${workflowVersion}: it gets no jobs until it matches`,
+        );
       return { nodeId: node.id, name: node.name, settings: jobSettings() };
     },
     lease: (node, body) => {

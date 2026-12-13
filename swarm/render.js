@@ -22,9 +22,12 @@ export const renderNodes = ({ nodes, remote }, { now = Date.now() } = {}) => {
   ];
   for (const n of nodes) {
     const version = n.versions?.superswarm ? ` superswarm ${n.versions.superswarm}` : '';
+    const packs = Object.entries(n.versions?.packs ?? {})
+      .map(([id, v]) => ` ${id} ${v}`)
+      .join('');
     const seen = n.is_local ? '' : `, seen ${ago(now - n.last_seen_at)} ago`;
     lines.push(
-      `  ${n.is_local ? 'local' : n.name} — ${n.status} — ${n.leased}/${n.max_agent_jobs} job(s)${version}${seen}`,
+      `  ${n.is_local ? 'local' : n.name} — ${n.status} — ${n.leased}/${n.max_agent_jobs} job(s)${version}${packs}${seen}`,
     );
   }
   if (nodes.some((n) => !n.is_local && n.status !== 'REVOKED'))

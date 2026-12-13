@@ -109,12 +109,14 @@ flowchart TB
 | Artifact | A git ref per job epoch | A store chosen by the pack: `files` or `git` (§3.4). |
 | Gate | Scope check and `verify_cmd` | A list of deterministic checks a pack attaches to a job kind: output schema, scope, command, size cap. |
 
-Engine statuses become generic. Items: `BLOCKED`, `READY`, `ACTIVE`,
-`DONE`, `ESCALATED`, `CANCELLED`. Groups: `BLOCKED`, `ACTIVE`, `FINISHING`,
-`DONE`, `ESCALATED`, `ABORTED`. The pack's own state (for superagent:
-`IMPLEMENTING`, `IN_REVIEW`, `FIXING`, `QUEUED` and so on) lives in a
-`phase` column the engine stores but does not read. This removes the `CHECK`
-lists that today hard-code superagent's states into the schema.
+Item and group states, and job kinds, belong to the pack. Schema 4 (phase
+B, as built) drops the `CHECK` lists that hard-coded superagent's states and
+kinds; the engine reads only job states (`READY`, `LEASED`, `DONE` and so
+on), which stay its own, and run states. The tables keep their names
+(`tasks` for items, `epics` for groups) and no separate `phase` column was
+needed: the pack's state is the item's `status`. Renaming the tables would
+have meant rewriting every query in the pack while it moves between
+repositories, for no change in behaviour.
 
 ### 3.2 The pack interface
 
@@ -275,11 +277,16 @@ a major version, and superagent's CI runs the pack against the published
 engine interface (§6, change 2), so a normal superagent update cannot
 silently break a run.
 
-**Updates during a run.** A run keeps the pack version it started with
-until it reaches a safe point (no job leased for that run), then moves to
-the newer one and records the change in the event log. If the new version
-cannot read the run's state, the run pauses with a message instead of
-guessing.
+**Updates during a run.** A broker runs the one pack version it loaded.
+Each run records the version it runs under (`runs.workflow_version`). When
+a broker starts with a newer version, each unfinished run moves to it at a
+safe point (no job of that run leased) and the change is in the event log
+(`WORKFLOW_UPDATED`); until then its leased jobs finish as before. A node
+that reports a different version of the pack gets no jobs (the broker logs
+why when it connects); a node that reports none, a superswarm from before
+packs, is trusted as before. A pack that cannot read a run's state should
+refuse in `initRun`/`applyResult` rather than guess; nothing yet checks
+that automatically.
 
 **Nodes.** Worker nodes need superagent installed too, because the workers
 are superagent's agents, and they run the pack's job code. Phase A showed
@@ -409,10 +416,11 @@ roster leave this repository. `AGENTS.md` drops the upstream-sync rules.
 - `superswarm migrate` moves `.swarm/` to `.superswarm/`, copies the `swarm`
   section of `superagent.json` into `superswarm.json` (and leaves
   `superagent.json` otherwise untouched), and runs schema version 4.
-- Schema 4 rebuilds `runs`, `epics`, `tasks` and `jobs` without the status
-  and kind `CHECK` lists, adds `runs.workflow` and the `phase` columns, and
-  maps each old status to an engine status plus a superagent phase. Existing
-  runs get `workflow = superagent@1`.
+- Schema 4 rebuilds `epics`, `tasks` and `jobs` without their status and
+  kind `CHECK` lists (keeping every row and reference) and adds
+  `runs.workflow` and `runs.workflow_version`. Existing runs get
+  `workflow = 'superagent'` and move to the loaded pack version at their
+  next safe point.
 - Users install superagent separately from its repository, since the fork's
   copy is gone. `doctor` says so, with the install command for their host.
 - A run that is executing during the upgrade resumes on the new version;
