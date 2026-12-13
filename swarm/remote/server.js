@@ -50,6 +50,7 @@ const httpError = (status, message) => Object.assign(new Error(message), { statu
  *   port: number,
  *   version: string,
  *   jobSettings: () => object,
+ *   remoteRefusal?: () => string | null,
  *   onChange?: () => void,
  *   log?: (msg: string) => void,
  *   now?: () => number,
@@ -68,6 +69,7 @@ export const startRemoteServer = ({
   port,
   version,
   jobSettings,
+  remoteRefusal,
   onChange = () => {},
   log = () => {},
   now = Date.now,
@@ -168,6 +170,10 @@ export const startRemoteServer = ({
   /** @type {Record<string, (node: any, body: any) => Promise<unknown> | unknown>} */
   const nodeRoutes = {
     register: (node, body) => {
+      // Backstop for a broker that should already have refused to listen:
+      // never record the node, and never hand it job settings.
+      const why = remoteRefusal?.();
+      if (why) throw httpError(403, why);
       scheduler.registerNode({
         id: node.id,
         name: node.name,

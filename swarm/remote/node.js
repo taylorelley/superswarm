@@ -153,9 +153,10 @@ const jobOfRef = (ref) => {
 
 /**
  * Run this node for one enrollment until `stop()` or `signal` (`done` then
- * settles with 'stopped'), or until the broker says the node was revoked
- * or must be upgraded (`done` settles with the reason). While the broker
- * cannot be reached, it waits and retries every `retryMs`.
+ * settles with 'stopped'), or until the broker says the node was revoked,
+ * must be upgraded, or is refused for the broker's workflow pack (`done`
+ * settles with the reason). While the broker cannot be reached, it waits
+ * and retries every `retryMs`.
  * @param {{ enrollment: Enrollment, home: string, runnerFactory: (swarm: any) => { run: (req: any) => Promise<any> }, log?: (msg: string) => void, retryMs?: number, signal?: AbortSignal }} o
  */
 export const runRemoteNode = async ({
@@ -204,6 +205,12 @@ export const runRemoteNode = async ({
       return true;
     }
     if (error instanceof BrokerError && error.status === 426) {
+      void stop(error.message);
+      return true;
+    }
+    if (error instanceof BrokerError && error.status === 403) {
+      // The broker refuses remote nodes for its workflow pack; retrying
+      // will not change that.
       void stop(error.message);
       return true;
     }

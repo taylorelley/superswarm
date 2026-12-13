@@ -35,7 +35,7 @@ const WRITE = new Set(['IMPLEMENT', 'FIX', 'FINAL_FIX']);
 /**
  * @typedef {object} JobContext
  * @property {{ run: (req: any) => Promise<any> }} runner
- * @property {ReturnType<typeof import('../../swarm/node/workspace.js').createWorkspace>} workspace
+ * @property {import('../../swarm/pack-api.js').Workspace} workspace
  * @property {any} settings the resolved `swarm` settings
  * @property {{ run: <T>(fn: () => Promise<T>) => Promise<T> }} verifySem
  * @property {(agent: string) => string} agentName roster key to the host's agent id

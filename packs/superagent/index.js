@@ -37,7 +37,7 @@ import {
   panelSnapshot,
 } from './runs.js';
 
-/** @type {import('../../swarm/workflows.js').WorkflowPack} */
+/** @type {import('../../swarm/pack-api.js').WorkflowPack} */
 const pack = {
   id: 'superagent',
   version: '1.0.0',

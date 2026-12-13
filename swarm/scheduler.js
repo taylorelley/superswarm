@@ -37,7 +37,7 @@ export const newRunId = (/** @type {string} */ planPath) => {
 
 /**
  * @typedef {{ id: string, epoch: number, kind: string, agent: string, runId: string, epicId: string | null, taskId: string | null, input: any, deadlineAt: number }} LeasedJob
- * @param {{ store: import('./store.js').Store, workflow: import('./workflows.js').WorkflowPack, now?: () => number, leaseMs: number, deadlinesMin: Record<string, number>, maxInfraRetries?: number, affinityMs?: number, applyResult?: (o: { store: any, at: number, job: any, result: any }) => void }} opts
+ * @param {{ store: import('./store.js').Store, workflow: import('./pack-api.js').WorkflowPack, now?: () => number, leaseMs: number, deadlinesMin: Record<string, number>, maxInfraRetries?: number, affinityMs?: number, applyResult?: (o: { store: any, at: number, job: any, result: any }) => void }} opts
  */
 export const createScheduler = ({
   store,
@@ -548,12 +548,16 @@ export const createScheduler = ({
         ...(runId === undefined ? [] : [runId]),
       )
       .map((run) => {
-        // The workflow's view (e.g. tasks and epics), with its running jobs after the rulings.
+        // The workflow's view (e.g. tasks and epics) first, so it cannot
+        // overwrite the engine-owned run columns; the budget is parsed from
+        // the stored row, and rulings, leased and events stay explicit last.
+        // (The bundled pack's detail keys — tasks, epics, leased — do not
+        // collide with the run columns.)
         const { leased, ...detail } = workflow.describeRun(store, run);
         return {
+          ...detail,
           ...run,
           budget: JSON.parse(run.budget_json),
-          ...detail,
           rulings: store
             .all(
               "SELECT entity, entity_id, payload, at FROM events WHERE run_id = ? AND type = 'RULING' ORDER BY seq",

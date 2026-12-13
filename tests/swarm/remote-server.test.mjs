@@ -99,6 +99,27 @@ test('register, lease, heartbeat; a stale or foreign result is refused', async (
   assert.equal(b.store.get("SELECT spent_tokens FROM runs WHERE id = 'r1'").spent_tokens, 7);
 });
 
+test('register is refused before the node is recorded when the broker refuses remote nodes', async (t) => {
+  const b = await remoteBroker(t, {
+    remoteRefusal: () =>
+      'remote nodes cannot run workflow pack "custom": it is configured by module path on the broker',
+  });
+  const { client } = b.enroll('n1');
+  await assert.rejects(
+    client.register({ maxAgentJobs: 9, maxVerify: 3, versions: { superswarm: 'x' } }),
+    (e) =>
+      e instanceof BrokerError &&
+      e.status === 403 &&
+      /remote nodes cannot run workflow pack "custom"/.test(e.message),
+  );
+  assert.equal(client.settings(), null, 'no job settings were handed out');
+  assert.equal(
+    b.store.get("SELECT max_agent_jobs FROM nodes WHERE name = 'n1'").max_agent_jobs,
+    2,
+    'register did not record the node (the enrolled cap stands)',
+  );
+});
+
 test('a node speaking another protocol is told how to upgrade', async (t) => {
   const b = await remoteBroker(t);
   const { nodeId, credential } = b.enroll('n1');

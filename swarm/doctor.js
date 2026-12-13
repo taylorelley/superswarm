@@ -55,7 +55,7 @@ export const enrollmentChecks = async (home) => {
 };
 
 /**
- * @param {{ repoRoot: string | null, settings: any, workflow?: import('./workflows.js').WorkflowPack | null }} o
+ * @param {{ repoRoot: string | null, settings: any, workflow?: import('./pack-api.js').WorkflowPack | null }} o
  * @returns {Promise<{ name: string, ok: boolean, detail: string }[]>}
  */
 export const runDoctor = async ({ repoRoot, settings, workflow = null }) => {

@@ -21,6 +21,10 @@ const jsFiles = (dir) =>
     .filter((f) => f.endsWith('.js'))
     .map((f) => path.join(dir, f));
 
+/** A module specifier in `file`, resolved to a repository-relative path. */
+const resolveSpec = (file, spec) =>
+  path.relative(ROOT, path.resolve(path.dirname(path.join(ROOT, file)), spec));
+
 /** What a module imports or re-exports, resolved to repository-relative paths. */
 const importsOf = (file) =>
   [
@@ -30,7 +34,14 @@ const importsOf = (file) =>
   ]
     .map((m) => m[1])
     .filter((spec) => spec.startsWith('.'))
-    .map((spec) => path.relative(ROOT, path.resolve(path.dirname(path.join(ROOT, file)), spec)));
+    .map((spec) => resolveSpec(file, spec));
+
+/** What a module references in JSDoc `import('...')` types, likewise resolved. */
+const jsDocImportsOf = (file) =>
+  [...fs.readFileSync(path.join(ROOT, file), 'utf8').matchAll(/import\(\s*'([^']+)'\s*\)/g)]
+    .map((m) => m[1])
+    .filter((spec) => spec.startsWith('.'))
+    .map((spec) => resolveSpec(file, spec));
 
 // The engine still reads superagent.json through superagent's loader until
 // phase B gives it superswarm.json; nothing else may cross.
@@ -53,12 +64,21 @@ test('the engine imports no workflow pack and nothing from superagent', () => {
 test('the superagent pack reaches the engine only through pack-api.js', () => {
   const bad = [];
   for (const file of jsFiles('packs/superagent')) {
-    for (const target of importsOf(file)) {
+    for (const target of [...importsOf(file), ...jsDocImportsOf(file)]) {
       if (target.startsWith('packs/superagent/') || target === 'swarm/pack-api.js') continue;
       bad.push(`${file} imports ${target}`);
     }
   }
   assert.deepEqual(bad, []);
+});
+
+test('packProblems names every missing render hook', () => {
+  for (const name of ['status', 'rulings', 'stack', 'started', 'retried']) {
+    const render = { ...superagent.render };
+    delete render[name];
+    assert.ok(packProblems({ ...superagent, render }).includes(`it has no render.${name}()`), name);
+  }
+  assert.match(packProblems({}).join('\n'), /it has no render\.status\(\)/);
 });
 
 test('the superagent pack meets the engine interface and loads by default', async () => {
