@@ -5,6 +5,10 @@
  * `swarm/`, so the engine can change behind it. Adding an export is a
  * minor change; removing or changing one needs a new `ENGINE_API`.
  *
+ * A pack in another package cannot import this file, so the engine also
+ * publishes it on `globalThis` under `ENGINE_API_KEY` (see
+ * `installEngineApi`), where a pack's own `engine.js` reads it.
+ *
  * Everything here that takes a `store` runs inside a caller's transaction.
  * See docs/specs/2026-12-13-standalone-superswarm-design.md §3.2.
  */
@@ -24,6 +28,7 @@ export const ENGINE_API = 1;
  * @property {number} engine the engine API major version the pack was built for
  * @property {'git' | 'files'} artifacts
  * @property {string[]} agents agents a node must offer for this pack's jobs
+ * @property {Record<string, any>} [defaults] settings this pack reads, under superswarm.json (`withPackDefaults`)
  * @property {(abs: string, o: { insideRepo: (p: string) => string }) => any} readPlan
  * @property {(o: { exchange: string, runId: string, baseSha: string, plan: any }) => Promise<{ runSha: string, init: object, summary: Record<string, unknown> }>} prepareRun
  * @property {(summary: any) => string} describeStart
@@ -81,3 +86,6 @@ export {
 // Deterministic gates and worktree setup.
 export { scopeGuard, runCheckTwice } from './gate.js';
 export { runSetup } from './setup.js';
+
+/** The global key the engine API is published under, for packs in other packages. */
+export const ENGINE_API_KEY = Symbol.for('superswarm.engine-api');

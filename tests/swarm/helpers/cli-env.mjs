@@ -15,13 +15,14 @@ export const cliRepo = async ({ plan, swarm = {}, env = {}, files = {} }) => {
   for (const [rel, text] of Object.entries(files)) writeFile(repo, rel, text);
   writeFile(
     repo,
-    '.opencode/superagent.json',
-    JSON.stringify({ swarm: { runner: FAKE_RUNNER, maxAgentJobs: 4, ...swarm } }, null, 2),
+    'superswarm.json',
+    JSON.stringify({ runner: FAKE_RUNNER, maxAgentJobs: 4, ...swarm }, null, 2),
   );
   await commitAll(repo, 'plan and config');
   const fullEnv = {
     ...process.env,
     OPENCODE_CONFIG_DIR: tmpDir('swarm-occfg'),
+    SUPERSWARM_CONFIG_DIR: tmpDir('swarm-cfg'),
     SUPERSWARM_HOME: tmpDir('swarm-home'),
     ...env,
   };

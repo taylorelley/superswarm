@@ -3,25 +3,24 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveSettings } from '../../core/config.js';
+import { resolveSettings } from '../../swarm/config.js';
 import { createBroker } from '../../swarm/broker/broker.js';
 import { startHttp } from '../../swarm/broker/http.js';
 import { readToken, verifyToken } from '../../swarm/remote/tokens.js';
 import { fetchPeerCert, createRemoteClient } from '../../swarm/remote/client.js';
 import { joinBroker } from '../../swarm/remote/node.js';
-import superagent from '../../packs/superagent/index.js';
+import superagent from '#superagent-pack/index.js';
 import { createRunner } from './helpers/fake-runner-module.mjs';
 import { makeRepo, tmpDir } from './helpers/git-fixture.mjs';
 
-const PACK = fileURLToPath(new URL('../../packs/superagent/index.js', import.meta.url));
+/** The external superagent pack's module, as a path a broker could be configured with. */
+const PACK = fileURLToPath(new URL('../../.deps/superagent/swarm-pack/index.js', import.meta.url));
 
 const brokerFor = (repo, swarm = {}, workflow = undefined) =>
   createBroker({
     repoRoot: repo,
     settings: resolveSettings({
-      projectFile: {
-        swarm: { verify: 'node -e "process.exit(0)"', home: tmpDir('swarm-home'), ...swarm },
-      },
+      project: { verify: 'node -e "process.exit(0)"', home: tmpDir('swarm-home'), ...swarm },
     }),
     runnerFactory: createRunner,
     workflow,
@@ -39,15 +38,18 @@ test('an invite starts the node listener and signs a token for it', async (t) =>
   const payload = readToken(r.token);
   assert.equal(payload.url, r.url);
   assert.equal(payload.fp, r.fingerprint);
-  const secret = fs.readFileSync(path.join(repo, '.swarm', 'secret'), 'utf8');
+  const secret = fs.readFileSync(path.join(repo, '.superswarm', 'secret'), 'utf8');
   assert.equal(verifyToken(secret, r.token, Date.now()).id, payload.id);
   assert.equal((await fetchPeerCert(r.url)).fingerprint, r.fingerprint);
   const port = Number(new URL(r.url).port);
   assert.deepEqual(broker.remote(), { host: '127.0.0.1', port, fingerprint: r.fingerprint });
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo, '.swarm', 'remote.json'), 'utf8')), {
-    host: '127.0.0.1',
-    port,
-  });
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(path.join(repo, '.superswarm', 'remote.json'), 'utf8')),
+    {
+      host: '127.0.0.1',
+      port,
+    },
+  );
   const second = await broker.invite({});
   assert.equal(second.url, r.url, 'a later invite reuses the address');
   await assert.rejects(broker.invite({ uses: 0 }), /uses must be a whole number/);
@@ -152,7 +154,7 @@ test('remote nodes are refused for a configured pack even when it was injected',
   assert.equal(broker.remote(), null);
 });
 
-test('a bundled pack broker still serves remote nodes and names its workflow at register', async (t) => {
+test('a default-pack broker still serves remote nodes and names its workflow at register', async (t) => {
   const repo = await makeRepo();
   const broker = await brokerFor(repo);
   t.after(() => broker.stop());
@@ -181,7 +183,7 @@ test('a bundled pack broker still serves remote nodes and names its workflow at 
 
 test('a garbage remote.json does not stop the broker, and an invite still works', async (t) => {
   const repo = await makeRepo();
-  const swarmDir = path.join(repo, '.swarm');
+  const swarmDir = path.join(repo, '.superswarm');
   fs.mkdirSync(swarmDir, { recursive: true });
   fs.writeFileSync(path.join(swarmDir, 'remote.json'), '{"host": "127.0.0.1", "po');
   const broker = await brokerFor(repo);

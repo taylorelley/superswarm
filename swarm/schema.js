@@ -1,13 +1,13 @@
 // @ts-check
 /**
  * The blackboard schema. One SQLite database per repository, at
- * `.swarm/swarm.db`, written only by the broker process. Status lists
+ * `.superswarm/swarm.db`, written only by the broker process. Status lists
  * include the states later phases use (epic planning, approval), so adding
  * those phases needs no table rebuild. `SCHEMA_SQL` is version 1; each
  * later version is a list of `ALTER TABLE` statements in `MIGRATIONS`.
  */
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -149,8 +149,31 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
 `;
 
-/** Statements that take the schema from version `n - 1` to `n`. */
-export const MIGRATIONS = /** @type {Record<number, string[]>} */ ({
+/**
+ * Rebuild `table` from its own definition minus its `CHECK (status IN …)`
+ * and `CHECK (kind IN …)` lists, keeping every row. Runs with foreign keys
+ * off (the store turns them off around migrations), as SQLite's documented
+ * table rebuild requires.
+ * @param {string} table @returns {(db: any) => void}
+ */
+const dropValueLists = (table) => (db) => {
+  const { sql } = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table);
+  const bare = sql
+    .replace(/\s+CHECK \((?:status|kind) IN\s*\([^)]*\)\)/g, '')
+    .replace(/^CREATE TABLE (?:IF NOT EXISTS )?"?\w+"?/, `CREATE TABLE ${table}_v4`);
+  db.exec(bare);
+  db.exec(`INSERT INTO ${table}_v4 SELECT * FROM ${table}`);
+  db.exec(`DROP TABLE ${table}`);
+  db.exec(`ALTER TABLE ${table}_v4 RENAME TO ${table}`);
+};
+
+/**
+ * What takes the schema from version `n - 1` to `n`: SQL statements, or a
+ * function given the database for a step SQL alone cannot say.
+ */
+export const MIGRATIONS = /** @type {Record<number, (string | ((db: any) => void))[]>} */ ({
   2: [
     // Epics as the run plan declares them, and where integration put them.
     'ALTER TABLE epics ADD COLUMN goal TEXT',
@@ -192,5 +215,16 @@ export const MIGRATIONS = /** @type {Record<number, string[]>} */ ({
          used INTEGER NOT NULL DEFAULT 0,
          created_at INTEGER NOT NULL
        )`,
+  ],
+  4: [
+    // Workflow packs: epic, task and job states and job kinds are the pack's
+    // to define, so the engine stops listing them. Run states stay the
+    // engine's. A run records the pack that runs it and its version.
+    dropValueLists('epics'),
+    dropValueLists('tasks'),
+    dropValueLists('jobs'),
+    'CREATE INDEX IF NOT EXISTS jobs_ready ON jobs (status, priority DESC, created_at)',
+    "ALTER TABLE runs ADD COLUMN workflow TEXT NOT NULL DEFAULT 'superagent'",
+    'ALTER TABLE runs ADD COLUMN workflow_version TEXT',
   ],
 });

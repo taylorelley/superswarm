@@ -49,7 +49,7 @@ const CLI_PLAN = `# CLI plan
 `;
 
 const read = (repo, fn) => {
-  const store = openStore(path.join(repo, '.swarm', 'swarm.db'));
+  const store = openStore(path.join(repo, '.superswarm', 'swarm.db'));
   try {
     return fn(store);
   } finally {
@@ -120,7 +120,7 @@ test('a three-epic run plan with a contract finishes as three stacked branches',
     `refs/heads/swarm/${JSON.parse(stack.stdout).runId}`,
   ]);
   assert.equal(layers.at(-1).sha, runTip, 'the top of the stack is the run branch');
-  const panel = JSON.parse(fs.readFileSync(path.join(repo, '.swarm', 'panel.json'), 'utf8'));
+  const panel = JSON.parse(fs.readFileSync(path.join(repo, '.superswarm', 'panel.json'), 'utf8'));
   assert.equal(panel.status, 'DONE');
   assert.deepEqual(panel.epics.map((e) => e.slug).sort(), ['api', 'cli', 'core']);
 });

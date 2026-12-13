@@ -6,8 +6,8 @@ import { git, gitOut } from '../../swarm/git.js';
 import { ensureExchange, fetchBase } from '../../swarm/exchange.js';
 import { createWorkspace } from '../../swarm/node/workspace.js';
 import { createSemaphore } from '../../swarm/semaphore.js';
-import { runJob, buildReviewPackage } from '../../packs/superagent/jobs.js';
-import { parseStatus, parseVerdict } from '../../packs/superagent/prompts.js';
+import { runJob, buildReviewPackage } from '#superagent-pack/jobs.js';
+import { parseStatus, parseVerdict } from '#superagent-pack/prompts.js';
 import { createFakeRunner } from './helpers/fake-runner.mjs';
 import { makeRepo, writeFile, commitAll, tmpDir } from './helpers/git-fixture.mjs';
 
@@ -25,7 +25,7 @@ const setup = async (settings = {}) => {
   const repo = await makeRepo();
   writeFile(repo, 'src/a.js', 'export const a = 1;\n');
   await commitAll(repo, 'base');
-  const swarmDir = path.join(tmpDir('swarm-dir'), '.swarm');
+  const swarmDir = path.join(tmpDir('swarm-dir'), '.superswarm');
   const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
   const base = await fetchBase({ exchange, repoRoot: repo, runId: 'r1' });
   const workspace = createWorkspace({

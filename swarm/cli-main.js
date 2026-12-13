@@ -8,8 +8,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { loadConfig } from '../.opencode/lib/config-schema.js';
-import { resolveConfigDir } from '../.opencode/lib/paths.js';
+import { loadSettings } from './config.js';
+import { migrate } from './migrate.js';
 import { createBroker } from './broker/broker.js';
 import { startHttp } from './broker/http.js';
 import {
@@ -24,7 +24,7 @@ import { createRunner as createOpenCodeRunner } from './node/runner-opencode.js'
 import { renderNodes } from './render.js';
 import { loadWorkflow } from './workflows.js';
 import { runDoctor } from './doctor.js';
-import { packageVersion, homeDir } from './paths.js';
+import { packageVersion, homeDir, swarmDirFor, needsStateMigration } from './paths.js';
 import { createOpenCodeRunner as openCodeRunnerAt } from './node/runner-opencode.js';
 import { profileMachine, joinBroker, readEnrollments, runRemoteNode } from './remote/node.js';
 import { readToken } from './remote/tokens.js';
@@ -49,6 +49,8 @@ const USAGE = `  superswarm start <plan.md> [--budget-usd N] [--budget-tokens N]
   superswarm node [--broker url]
                                 on a remote machine: work for the broker it joined
   superswarm doctor             check what a run needs
+  superswarm migrate [--user]   move .swarm/ to .superswarm/ and superagent.json's swarm
+                                settings to superswarm.json (--user: your user settings too)
   superswarm broker [--repo D]  run the broker in the foreground (internal)`;
 
 const VALUE_FLAGS = [
@@ -67,7 +69,7 @@ const VALUE_FLAGS = [
   'runner',
   'broker',
 ];
-const BOOLEAN_FLAGS = ['json', 'all', 'help', 'yes', 'replace'];
+const BOOLEAN_FLAGS = ['json', 'all', 'help', 'yes', 'replace', 'user'];
 
 /** @param {string[]} argv */
 const parseArgs = (argv) => {
@@ -277,8 +279,7 @@ const repoRootFrom = (dir) => {
 };
 
 /** @param {string} repoRoot */
-const settingsFor = (repoRoot) =>
-  loadConfig({ configDir: resolveConfigDir(), projectDir: repoRoot });
+const settingsFor = (repoRoot) => loadSettings({ repoRoot });
 
 /** @param {any} swarm @param {string} repoRoot */
 const loadRunnerFactory = async (swarm, repoRoot) => {
@@ -365,11 +366,21 @@ export const main = async (argv) => {
     for (const c of checks) console.log(`${c.ok ? 'ok  ' : 'FAIL'} ${c.name}: ${c.detail}`);
     return checks.every((c) => c.ok) ? 0 : 1;
   }
+  if (command === 'migrate') {
+    const done = await migrate({ repoRoot, user: flags.user === true });
+    for (const line of done) console.log(line);
+    if (!done.length) console.log('nothing to migrate');
+    return 0;
+  }
   if (!repoRoot) throw new Error('not inside a git repository');
+  if (needsStateMigration(repoRoot))
+    throw new Error(
+      'this repository keeps its swarm state in .swarm/ from before superswarm stood alone; run superswarm migrate first',
+    );
   const settings = settingsFor(repoRoot);
   if (!settings.swarm.enabled && command !== 'stop') {
     throw new Error(
-      'the swarm is disabled (swarm.enabled is false in superagent.json, or the solo preset is on)',
+      'the swarm is disabled (enabled is false in superswarm.json, or SUPERSWARM_DISABLE is set)',
     );
   }
 
@@ -398,7 +409,7 @@ export const main = async (argv) => {
     }
     case 'status': {
       const info = await runningBroker(repoRoot);
-      if (!info && !fs.existsSync(path.join(repoRoot, '.swarm', 'swarm.db'))) {
+      if (!info && !fs.existsSync(path.join(swarmDirFor(repoRoot), 'swarm.db'))) {
         console.log(
           flags.json
             ? JSON.stringify({ runs: [], nodes: [], activeJobs: 0 })
@@ -508,7 +519,7 @@ export const main = async (argv) => {
       );
       console.log(`  ${r.command}\n`);
       console.log(
-        'Keep the broker running while nodes work: it stops after swarm.idleExitMinutes with no run.',
+        'Keep the broker running while nodes work: it stops after idleExitMinutes (superswarm.json) with no run.',
       );
       return 0;
     }

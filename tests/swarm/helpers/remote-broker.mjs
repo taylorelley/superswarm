@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openStore } from '../../../swarm/store.js';
 import { createScheduler } from '../../../swarm/scheduler.js';
-import superagent from '../../../packs/superagent/index.js';
+import superagent from '#superagent-pack/index.js';
 import { ensureExchange } from '../../../swarm/exchange.js';
 import { git, gitOut } from '../../../swarm/git.js';
 import { signToken, ensureSecret } from '../../../swarm/remote/tokens.js';
@@ -45,7 +45,7 @@ export const JOB_SETTINGS = {
 export const remoteBroker = async (t, { remoteRefusal } = {}) => {
   const repo = await makeRepo();
   const baseSha = await gitOut(repo, ['rev-parse', 'HEAD']);
-  const swarmDir = path.join(repo, '.swarm');
+  const swarmDir = path.join(repo, '.superswarm');
   fs.mkdirSync(swarmDir);
   const exchange = await ensureExchange({ repoRoot: repo, swarmDir });
   await git(exchange, ['update-ref', 'refs/heads/swarm/r1', baseSha]);

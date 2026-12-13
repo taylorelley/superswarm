@@ -22,7 +22,7 @@ const planText = ({ count, deps = {}, files = {}, extra = {} }) => {
 
 /** Per-task facts from the blackboard: merges, first lease and merge times. */
 const facts = (repo) => {
-  const store = openStore(path.join(repo, '.swarm', 'swarm.db'));
+  const store = openStore(path.join(repo, '.superswarm', 'swarm.db'));
   try {
     const tasks = store.all('SELECT id, n, status, fix_round FROM tasks ORDER BY n');
     const merges = store.all(
@@ -125,7 +125,9 @@ test('killing the broker mid-run redoes no merged task', async (t) => {
     await new Promise((r) => setTimeout(r, 100));
   }
   assert.ok(before, 'two tasks merged before the kill');
-  const { pid } = JSON.parse(fs.readFileSync(path.join(repo, '.swarm', 'broker.json'), 'utf8'));
+  const { pid } = JSON.parse(
+    fs.readFileSync(path.join(repo, '.superswarm', 'broker.json'), 'utf8'),
+  );
   process.kill(pid, 'SIGKILL');
   const killedAt = Date.now();
 
@@ -145,7 +147,7 @@ test('killing the broker mid-run redoes no merged task', async (t) => {
     assert.equal(redone.length, 0, `merged task ${id} got no new implement job`);
   }
   assert.match(
-    fs.readFileSync(path.join(repo, '.swarm', 'broker.log'), 'utf8'),
+    fs.readFileSync(path.join(repo, '.superswarm', 'broker.log'), 'utf8'),
     /requeued \d+ job\(s\)/,
   );
 });

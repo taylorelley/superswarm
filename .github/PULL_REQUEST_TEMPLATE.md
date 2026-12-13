@@ -5,9 +5,9 @@
 <!-- A short summary of the change. -->
 
 ## Testing
-<!-- What you ran and what you saw. Include the OpenCode or Claude Code version and model if you tested in a live session. -->
+<!-- What you ran and what you saw. Include the OpenCode, superagent and node versions if you tested against a live OpenCode server. -->
 
 ## Checklist
 - [ ] One change per PR
-- [ ] `bash tests/opencode/run-tests.sh`, `bash tests/claude-code/run-tests.sh` and any other affected suites pass
-- [ ] Targets OpenCode and Claude Code only, keeps the two at feature parity, and adds no runtime dependencies (see `AGENTS.md`)
+- [ ] `bash tests/swarm/run-tests.sh` and any other affected suites pass
+- [ ] Keeps the engine free of workflow code and adds no runtime dependencies (see `AGENTS.md`)

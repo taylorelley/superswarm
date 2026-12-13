@@ -36,13 +36,17 @@ and why in one line.
 ## Before the first run
 
 Run `scripts/swarm doctor` from this skill's directory (or `/swarm doctor`).
-Every line must say `ok`. The usual gap is `swarm.opencode.url`: superswarm
+Every line must say `ok`. Superagent plans need superagent installed (a
+separate plugin): it brings the agents the workers use and the workflow
+pack, and the `workflow` line shows whether superswarm found it. The
+`superagent:` skills named here come from it too. The other usual gap is
+`opencode.url`: superswarm
 drives an OpenCode server (`opencode serve`), and its URL goes in
-`superagent.json` under `swarm.opencode.url`. Report any `FAIL` line to your
+`superswarm.json` as `opencode.url`. Report any `FAIL` line to your
 human partner, with its fix from `docs/swarm.md`. Do not work around it.
 
-Ask your human partner whether the project needs `swarm.verify` (the check
-run on every task and merged tree, e.g. `npm test`) and `swarm.setup` (run in
+Ask your human partner whether the project needs `verify` (the check
+run on every task and merged tree, e.g. `npm test`) and `setup` (run in
 each fresh worktree, e.g. `npm ci`) if neither is set and the project has
 tests. Per-task checks come from the plan's `**Verify:**` lines.
 
@@ -55,8 +59,8 @@ scripts/swarm start docs/superagent/plans/<plan>.md [--budget-usd 20] [--budget-
 It prints the run id and the branch the result will land on. Commit the plan
 (and any epic task plans it names) first: the run starts from your last
 commit and does not see uncommitted changes (it warns if there are any).
-Ask your human partner for a budget before a large run; `swarm.budget` in
-`superagent.json` is the default.
+Ask your human partner for a budget before a large run; `budget` in
+`superswarm.json` is the default.
 
 Plan paths (and `**Plan:**` paths) must be inside the repository. A run plan starts every epic that waits on no other epic. An epic without a
 `**Plan:**` is planned by its lead first; each epic forks from the run branch
@@ -86,7 +90,7 @@ scripts/swarm rulings       # every ruling in the latest run
 
 Report rulings to your human partner when the run finishes, especially any
 `accept`: those are known gaps. A task the lead has ruled on twice
-(`swarm.maxAdjudications`) waits for a human.
+(`maxAdjudications`) waits for a human.
 
 ## When it stops
 
@@ -147,4 +151,4 @@ token, and never print or relay one. `scripts/swarm nodes` lists the nodes;
 `scripts/swarm nodes revoke <name>` shuts one out, and only on your human
 partner's request.
 
-Never edit `.swarm/`: it is the broker's state.
+Never edit `.superswarm/`: it is the broker's state.

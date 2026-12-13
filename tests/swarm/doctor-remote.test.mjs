@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { enrollmentChecks } from '../../swarm/doctor.js';
 import { renderNodes } from '../../swarm/render.js';
-import { renderStatus } from '../../packs/superagent/render.js';
+import { renderStatus } from '#superagent-pack/render.js';
 import { joinBroker } from '../../swarm/remote/node.js';
 import { remoteBroker } from './helpers/remote-broker.mjs';
 import { tmpDir } from './helpers/git-fixture.mjs';

@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * The broker's TLS certificate: self-signed, made once with openssl, kept in
- * `.swarm/tls/`. Nodes pin its SHA-256 fingerprint, which travels in the
+ * `.superswarm/tls/`. Nodes pin its SHA-256 fingerprint, which travels in the
  * join token, so no certificate authority is involved. The certificate
  * names every host an invite has used; a new host means a new certificate
  * (and a new fingerprint: nodes that joined before must join again).

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore } from '../../swarm/store.js';
 import { createScheduler } from '../../swarm/scheduler.js';
-import superagent from '../../packs/superagent/index.js';
+import superagent from '#superagent-pack/index.js';
 
 const task = (n, writeGlobs) => ({
   n,
@@ -161,4 +161,65 @@ test('joining again with replace revokes the old node of that name and requeues 
   const byId = Object.fromEntries(scheduler.listNodes().map((n) => [n.id, n.status]));
   assert.equal(byId[first.nodeId], 'REVOKED');
   assert.equal(byId[second.nodeId], 'ONLINE');
+});
+
+test('a node on another version of the pack gets no jobs; one on the same version, or none, does', () => {
+  const { store, scheduler } = setup();
+  scheduler.createRun({
+    runId: 'r1',
+    planPath: 'docs/plan.md',
+    plan: { title: 'Plan', tasks: [task(1, ['a.js']), task(2, ['b.js'])] },
+    baseSha: 'a'.repeat(40),
+  });
+  const run = store.get('SELECT workflow, workflow_version FROM runs WHERE id = ?', 'r1');
+  assert.deepEqual({ ...run }, { workflow: 'superagent', workflow_version: superagent.version });
+  const node = (name, packs) =>
+    scheduler.registerNode({
+      id: `node_${name}`,
+      name,
+      isLocal: false,
+      maxAgentJobs: 1,
+      maxVerify: 1,
+      versions: packs ? { packs } : {},
+    });
+  node('old', { superagent: '0.9.0' });
+  node('same', { superagent: superagent.version });
+  node('unknown', null);
+  assert.deepEqual(scheduler.lease('node_old', 1), []);
+  assert.equal(scheduler.lease('node_same', 1).length, 1);
+  assert.equal(scheduler.lease('node_unknown', 1).length, 1);
+});
+
+test('an unfinished run moves to the broker pack version once nothing of it is leased', () => {
+  const { store, scheduler } = setup();
+  scheduler.createRun({
+    runId: 'r1',
+    planPath: 'docs/plan.md',
+    plan: { title: 'Plan', tasks: [task(1, ['a.js'])] },
+    baseSha: 'a'.repeat(40),
+  });
+  store.run("UPDATE runs SET workflow_version = '0.9.0' WHERE id = 'r1'");
+  scheduler.registerNode({
+    id: 'local',
+    name: 'l',
+    isLocal: true,
+    maxAgentJobs: 1,
+    maxVerify: 1,
+    versions: {},
+  });
+  const [job] = scheduler.lease('local', 1);
+  assert.equal(scheduler.adoptPackVersion(), 0, 'a job is out');
+  store.run("UPDATE jobs SET status = 'READY' WHERE id = ?", job.id);
+  assert.equal(scheduler.adoptPackVersion(), 1);
+  assert.equal(
+    store.get("SELECT workflow_version FROM runs WHERE id = 'r1'").workflow_version,
+    superagent.version,
+  );
+  const event = store.get("SELECT payload FROM events WHERE type = 'WORKFLOW_UPDATED'");
+  assert.deepEqual(JSON.parse(event.payload), {
+    workflow: 'superagent',
+    from: '0.9.0',
+    to: superagent.version,
+  });
+  assert.equal(scheduler.adoptPackVersion(), 0);
 });
