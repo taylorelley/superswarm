@@ -5,11 +5,12 @@
  * contracts, per-task review with bounded fix rounds, lead and architect
  * rulings, a per-epic merge queue, final review and stacked PRs.
  *
- * It implements the engine's pack interface (engine API 1) and imports
- * engine code only from `swarm/pack-api.js`. It is built here for phase A
+ * It implements the engine's pack interface (engine API 1) and gets engine
+ * code only through `./engine.js`, which reads what superswarm publishes. It is built here for phase A
  * of docs/specs/2026-12-13-standalone-superswarm-design.md and moves to the
  * superagent repository in phase B.
  */
+import { ENGINE } from './engine.js';
 import { applyJobResult } from './transitions.js';
 import { createIntegrator } from './integrator.js';
 import { runJob } from './jobs.js';
@@ -37,11 +38,11 @@ import {
   panelSnapshot,
 } from './runs.js';
 
-/** @type {import('../../swarm/workflows.js').WorkflowPack} */
+/** @type {any} superswarm's `WorkflowPack` (swarm/workflows.js in superswarm) */
 const pack = {
   id: 'superagent',
   version: '1.0.0',
-  engine: 1,
+  engine: ENGINE,
   artifacts: 'git',
   /** Roster agents a node must offer to run this pack's jobs (checked by doctor). */
   agents: ['implementer', 'implementer-deep', 'task-reviewer', 're-reviewer', 'code-reviewer'],

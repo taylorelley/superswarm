@@ -21,7 +21,7 @@ import {
   scopeGuard,
   runCheckTwice,
   runSetup,
-} from '../../swarm/pack-api.js';
+} from './engine.js';
 import { finalFixGlobs, getEpic, getRun, runContracts } from './records.js';
 
 // Paths are file names, never pathspec magic (a contract may be named `:x.txt`).

@@ -4,17 +4,9 @@
  * transitions, its merge queue and its run hooks. Every function here runs
  * inside a caller's `store.tx` and never opens one itself.
  */
-import { newId, emit, insertJob, updater, setRun, getRun } from '../../swarm/pack-api.js';
+import { newId, emit, insertJob, updater, setRun, getRun } from './engine.js';
 
-export {
-  emit,
-  insertJob,
-  setRun,
-  getRun,
-  readJob,
-  budgetUse,
-  formatUsd,
-} from '../../swarm/pack-api.js';
+export { emit, insertJob, setRun, getRun, readJob, budgetUse, formatUsd } from './engine.js';
 
 /** @typedef {any} Store a store from the engine (`store.get`, `store.all`, `store.run`, `store.tx`) */
 

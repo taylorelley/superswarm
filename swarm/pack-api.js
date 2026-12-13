@@ -5,6 +5,10 @@
  * `swarm/`, so the engine can change behind it. Adding an export is a
  * minor change; removing or changing one needs a new `ENGINE_API`.
  *
+ * A pack in another package cannot import this file, so the engine also
+ * publishes it on `globalThis` under `ENGINE_API_KEY` (see
+ * `installEngineApi`), where a pack's own `engine.js` reads it.
+ *
  * Everything here that takes a `store` runs inside a caller's transaction.
  * See docs/specs/2026-12-13-standalone-superswarm-design.md §3.2.
  */
@@ -48,3 +52,6 @@ export {
 // Deterministic gates and worktree setup.
 export { scopeGuard, runCheckTwice } from './gate.js';
 export { runSetup } from './setup.js';
+
+/** The global key the engine API is published under, for packs in other packages. */
+export const ENGINE_API_KEY = Symbol.for('superswarm.engine-api');

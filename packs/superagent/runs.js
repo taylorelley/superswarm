@@ -14,7 +14,7 @@ import {
   stackBranch,
   publishStack,
   newId,
-} from '../../swarm/pack-api.js';
+} from './engine.js';
 import { parsePlan, criticalPathLengths } from './plan.js';
 import {
   isRunPlan,

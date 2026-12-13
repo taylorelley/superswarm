@@ -8,7 +8,7 @@
  * they depend on are integrated, and plan themselves (PLAN_EPIC) if the run
  * plan did not name a task plan.
  */
-import { globMatches, globsOverlap } from '../../swarm/pack-api.js';
+import { globMatches, globsOverlap } from './engine.js';
 import { parsePlan, criticalPathLengths } from './plan.js';
 import { checkEpicPlan, globWithin } from './run-plan.js';
 import { leadDecisionProblems, architectDecisionProblems } from './decisions.js';

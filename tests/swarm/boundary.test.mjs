@@ -1,7 +1,8 @@
 // The engine/pack boundary (phase A of
 // docs/specs/2026-12-13-standalone-superswarm-design.md): the engine in
 // swarm/ imports no workflow code and nothing from superagent's tree, and a
-// pack reaches the engine only through swarm/pack-api.js.
+// pack imports nothing from superswarm: it reads the engine API superswarm
+// publishes (swarm/engine-api.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -43,11 +44,11 @@ test('the engine imports no workflow pack and nothing from superagent', () => {
   assert.deepEqual(bad, []);
 });
 
-test('the superagent pack reaches the engine only through pack-api.js', () => {
+test('the superagent pack imports nothing from superswarm (it reads the engine API at load)', () => {
   const bad = [];
   for (const file of jsFiles('packs/superagent')) {
     for (const target of importsOf(file)) {
-      if (target.startsWith('packs/superagent/') || target === 'swarm/pack-api.js') continue;
+      if (target.startsWith('packs/superagent/')) continue;
       bad.push(`${file} imports ${target}`);
     }
   }

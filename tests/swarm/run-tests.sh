@@ -13,4 +13,4 @@ if [ "$major" -lt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -lt 13 ]; }; then
   exit 1
 fi
 
-exec node --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/swarm/*.test.mjs
+exec node --disable-warning=ExperimentalWarning --import ./swarm/engine-api.js --test --test-concurrency=1 tests/swarm/*.test.mjs

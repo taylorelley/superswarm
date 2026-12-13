@@ -13,6 +13,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ENGINE_API } from './pack-api.js';
+import { installEngineApi } from './engine-api.js';
 
 /**
  * @typedef {any} Store
@@ -105,6 +106,7 @@ export const loadWorkflow = async (swarm = {}, baseDir = process.cwd()) => {
     throw new PackError(
       `no workflow pack "${id}": set packs.${id} in superswarm.json to its module, or use one of ${Object.keys(KNOWN).join(', ')}`,
     );
+  installEngineApi();
   const pack = (await import(where.href)).default;
   const problems = packProblems(pack);
   if (problems.length)
