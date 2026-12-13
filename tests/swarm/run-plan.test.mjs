@@ -8,8 +8,8 @@ import {
   flatRunPlan,
   epicChainLengths,
   RunPlanError,
-} from '../../packs/superagent/run-plan.js';
-import { parsePlan } from '../../packs/superagent/plan.js';
+} from '#superagent-pack/run-plan.js';
+import { parsePlan } from '#superagent-pack/plan.js';
 
 const RUN_PLAN = `# Billing Run Plan
 

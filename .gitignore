@@ -1,5 +1,8 @@
 .worktrees/
 .superagent/
+# A superagent checkout the swarm tests load the superagent pack from
+# (tests/swarm/run-tests.sh makes it).
+.deps/
 .DS_Store
 node_modules/
 

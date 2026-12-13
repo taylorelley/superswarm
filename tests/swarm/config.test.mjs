@@ -12,7 +12,7 @@ import {
 import { migrate } from '../../swarm/migrate.js';
 import { needsStateMigration } from '../../swarm/paths.js';
 import { globMatches } from '../../swarm/globs.js';
-import superagent from '../../packs/superagent/index.js';
+import superagent from '#superagent-pack/index.js';
 import { tmpDir, makeRepo } from './helpers/git-fixture.mjs';
 
 const noWarn = () => assert.fail('no warning expected');

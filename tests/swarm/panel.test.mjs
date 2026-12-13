@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { panelSnapshot } from '../../packs/superagent/runs.js';
+import { panelSnapshot } from '#superagent-pack/runs.js';
 import {
   writePanelSnapshot,
   readPanelSnapshot,
@@ -156,7 +156,7 @@ test('the sidebar panel shows a Swarm section only when there is a run', () => {
 });
 
 test('the rulings output shows findings a final re-review left', async () => {
-  const { renderRulings } = await import('../../packs/superagent/render.js');
+  const { renderRulings } = await import('#superagent-pack/render.js');
   const out = renderRulings({
     id: 'r1',
     rulings: [

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { ensureExchange, fetchBase } from '../../swarm/exchange.js';
 import { createWorkspace } from '../../swarm/node/workspace.js';
 import { createSemaphore } from '../../swarm/semaphore.js';
-import { runJob } from '../../packs/superagent/jobs.js';
+import { runJob } from '#superagent-pack/jobs.js';
 import { createFakeRunner } from './helpers/fake-runner.mjs';
 import { makeRepo, writeFile, commitAll, tmpDir } from './helpers/git-fixture.mjs';
 

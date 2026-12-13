@@ -4,8 +4,8 @@ import path from 'node:path';
 import { git, gitOut, isAncestor } from '../../swarm/git.js';
 import { openStore } from '../../swarm/store.js';
 import { createScheduler } from '../../swarm/scheduler.js';
-import superagent from '../../packs/superagent/index.js';
-import { applyJobResult } from '../../packs/superagent/transitions.js';
+import superagent from '#superagent-pack/index.js';
+import { applyJobResult } from '#superagent-pack/transitions.js';
 import {
   ensureExchange,
   fetchBase,
@@ -14,7 +14,7 @@ import {
   epicBranch,
   runBranch,
 } from '../../swarm/exchange.js';
-import { createIntegrator } from '../../packs/superagent/integrator.js';
+import { createIntegrator } from '#superagent-pack/integrator.js';
 import { createSemaphore } from '../../swarm/semaphore.js';
 import { makeRepo, writeFile, commitAll, tmpDir } from './helpers/git-fixture.mjs';
 

@@ -6,12 +6,15 @@
  * docs/specs/2026-12-13-standalone-superswarm-design.md §3.2.
  *
  * Packs are found by id. `packs.<id>` in superswarm.json may name a
- * module path; otherwise a pack this package knows about is used. In
- * phase A that is only `superagent`, built under `packs/superagent/`; in
- * phase B it is found in the separately installed superagent.
+ * module path; otherwise a pack this package knows how to find is used.
+ * That is only `superagent`, whose pack ships with the separately installed
+ * superagent (`swarm-pack/` there), so it is always the version that
+ * matches the user's superagent: see `superagentCandidates`.
  */
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ENGINE_API } from './pack-api.js';
 import { installEngineApi } from './engine-api.js';
 
@@ -43,10 +46,63 @@ import { installEngineApi } from './engine-api.js';
  * @property {{ status: (status: any, o?: any) => string, rulings: (run: any) => string, stack: (stack: any) => string, started: (r: any) => string, retried: (r: any) => string }} render
  */
 
-/** Packs this package can load by id alone. */
-const KNOWN = /** @type {Record<string, URL>} */ ({
-  superagent: new URL('../packs/superagent/index.js', import.meta.url),
-});
+/**
+ * Where a superagent install with its swarm pack may be, in the order they
+ * are tried: an environment override, superagent installed for OpenCode
+ * (the npm fallback in its install guide, then OpenCode's plugin cache),
+ * and a checkout in this package's own `.deps/superagent/` (how the tests
+ * find it, and a manual install). Each is a superagent package directory or a
+ * pack module.
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string[]}
+ */
+export const superagentCandidates = (env = process.env) => {
+  const home = env.HOME || os.homedir();
+  const config = env.OPENCODE_CONFIG_DIR || path.join(home, '.config', 'opencode');
+  const cache = path.join(env.XDG_CACHE_HOME || path.join(home, '.cache'), 'opencode');
+  return [
+    ...(env.SUPERSWARM_SUPERAGENT_PACK ? [env.SUPERSWARM_SUPERAGENT_PACK] : []),
+    path.join(config, 'node_modules', 'superagent'),
+    path.join(cache, 'node_modules', 'superagent'),
+    fileURLToPath(new URL('../.deps/superagent', import.meta.url)),
+  ];
+};
+
+/**
+ * The pack module a path names: a module file as it is, or a superagent
+ * package directory's `swarm-pack/index.js`. Null when there is none.
+ * @param {string} where
+ */
+const packModule = (where) => {
+  try {
+    if (fs.statSync(where).isFile()) return where;
+    const index = path.join(where, 'swarm-pack', 'index.js');
+    return fs.statSync(index).isFile() ? index : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Find a pack by id: `packs.<id>` if set (resolved against `baseDir`), else
+ * for `superagent` the first of `superagentCandidates` that has one.
+ * @param {string} id @param {any} swarm @param {string} baseDir @param {NodeJS.ProcessEnv} env
+ * @returns {{ module: string | null, searched: string[] }}
+ */
+export const findPack = (id, swarm, baseDir, env = process.env) => {
+  const configured = swarm.packs?.[id];
+  if (typeof configured === 'string') {
+    const where = path.resolve(baseDir, configured);
+    return { module: packModule(where), searched: [where] };
+  }
+  if (id !== 'superagent') return { module: null, searched: [] };
+  const searched = superagentCandidates(env);
+  for (const where of searched) {
+    const module = packModule(where);
+    if (module) return { module, searched };
+  }
+  return { module: null, searched };
+};
 
 /** The hooks every pack must have, and their kind. */
 const REQUIRED = [
@@ -90,26 +146,37 @@ export const packProblems = (pack) => {
   return problems;
 };
 
+/** Where a pack was loaded from, by pack object (for doctor). */
+const loadedFrom = new WeakMap();
+
+/** The module a loaded pack came from, if `loadWorkflow` loaded it. @param {any} pack */
+export const packSource = (pack) => loadedFrom.get(pack) ?? null;
+
 /**
  * Load the workflow pack a repository uses: `workflow` (default
- * `superagent`), from `packs.<id>` if that names a module (resolved
- * against `baseDir`), else from the packs this package knows.
+ * `superagent`), found by `findPack`.
  * @param {any} swarm the `swarm` settings @param {string} [baseDir]
+ * @param {NodeJS.ProcessEnv} [env]
  * @returns {Promise<WorkflowPack>}
  */
-export const loadWorkflow = async (swarm = {}, baseDir = process.cwd()) => {
+export const loadWorkflow = async (swarm = {}, baseDir = process.cwd(), env = process.env) => {
   const id = swarm.workflow ?? 'superagent';
-  const configured = swarm.packs?.[id];
-  const where =
-    typeof configured === 'string' ? pathToFileURL(path.resolve(baseDir, configured)) : KNOWN[id];
-  if (!where)
+  const { module, searched } = findPack(id, swarm, baseDir, env);
+  if (!module) {
+    const looked = searched.length ? ` Looked in: ${searched.join(', ')}.` : '';
     throw new PackError(
-      `no workflow pack "${id}": set packs.${id} in superswarm.json to its module, or use one of ${Object.keys(KNOWN).join(', ')}`,
+      id === 'superagent'
+        ? `the superagent workflow pack was not found: install superagent (a separate install), or set packs.superagent in superswarm.json or SUPERSWARM_SUPERAGENT_PACK to its directory.${looked}`
+        : `no workflow pack "${id}": set packs.${id} in superswarm.json to its module.${looked}`,
     );
+  }
   installEngineApi();
-  const pack = (await import(where.href)).default;
+  const pack = (await import(pathToFileURL(module).href)).default;
   const problems = packProblems(pack);
   if (problems.length)
-    throw new PackError(`workflow pack "${id}" cannot run here: ${problems.join('; ')}`);
+    throw new PackError(
+      `workflow pack "${id}" (${module}) cannot run here: ${problems.join('; ')}`,
+    );
+  loadedFrom.set(pack, module);
   return pack;
 };

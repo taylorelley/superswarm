@@ -10,7 +10,7 @@ import { readEnrollments, certFileFor } from './remote/node.js';
 import { createRemoteClient } from './remote/client.js';
 import { PROTOCOL, upgradeCommand } from './remote/protocol.js';
 import { homeDir, swarmDirFor, needsStateMigration, LEGACY_STATE_DIR } from './paths.js';
-import { loadWorkflow } from './workflows.js';
+import { loadWorkflow, packSource } from './workflows.js';
 
 /** @param {string} v @returns {number[]} */
 const parts = (v) => v.replace(/^v/, '').split('.').map(Number);
@@ -95,6 +95,20 @@ export const runDoctor = async ({ repoRoot, settings, workflow = null }) => {
     swarm.verify ? `"${swarm.verify}"` : 'not set: only per-task **Verify:** lines run',
   );
 
+  /** @type {import('./workflows.js').WorkflowPack | null} */
+  let pack = workflow;
+  if (!pack) {
+    try {
+      pack = await loadWorkflow(swarm, repoRoot ?? undefined);
+    } catch (error) {
+      add('workflow', false, /** @type {Error} */ (error).message);
+    }
+  }
+  if (pack) {
+    const from = packSource(pack);
+    add('workflow', true, `${pack.id} ${pack.version}${from ? ` from ${from}` : ''}`);
+  }
+
   if (swarm.runner !== 'opencode') {
     add('runner', true, `test runner module ${swarm.runner}`);
   } else if (!swarm.opencode.url) {
@@ -111,7 +125,7 @@ export const runDoctor = async ({ repoRoot, settings, workflow = null }) => {
       });
       const agents = await runner.listAgents(repoRoot ?? process.cwd());
       const prefix = settings.agents?.prefix ?? '';
-      const wanted = workflow?.agents ?? (await loadWorkflow(swarm, repoRoot ?? undefined)).agents;
+      const wanted = pack?.agents ?? [];
       const missing = wanted.map((a) => `${prefix}${a}`).filter((a) => !agents.includes(a));
       add(
         'opencode',

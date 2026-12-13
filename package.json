@@ -16,6 +16,9 @@
     "format": "prettier --write '**/*.{js,mjs,cjs}'",
     "format:check": "prettier --check '**/*.{js,mjs,cjs}'"
   },
+  "imports": {
+    "#superagent-pack/*": "./.deps/superagent/swarm-pack/*"
+  },
   "exports": {
     ".": {
       "import": "./.opencode/plugins/superagent.js"

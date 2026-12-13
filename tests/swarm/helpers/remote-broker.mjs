@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openStore } from '../../../swarm/store.js';
 import { createScheduler } from '../../../swarm/scheduler.js';
-import superagent from '../../../packs/superagent/index.js';
+import superagent from '#superagent-pack/index.js';
 import { ensureExchange } from '../../../swarm/exchange.js';
 import { git, gitOut } from '../../../swarm/git.js';
 import { signToken, ensureSecret } from '../../../swarm/remote/tokens.js';

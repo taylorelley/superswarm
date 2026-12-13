@@ -238,9 +238,12 @@ it only implements the interface in §3.2. Superagent works the same whether
 or not superswarm is installed; the pack is dead code until superswarm
 loads it.
 
-Phase A builds the pack inside superswarm (`packs/superagent/`) so it can be
-separated from the engine with the current tests in place. Phase B moves it
-to superagent. After that, superswarm has no superagent-specific code.
+Phase A built the pack inside superswarm (`packs/superagent/`) so it could
+be separated from the engine with the current tests in place. Phase B moved
+it to superagent's `swarm-pack/`; superswarm keeps no copy. Superswarm's
+`tests/swarm` still tests it, against a superagent checkout in
+`.deps/superagent` (`run-tests.sh` links `SUPERAGENT_DIR` there or clones
+superagent), and superagent's CI runs that suite against its own checkout.
 
 What goes into the pack: everything in the "Yes" rows of §1 except the git
 mechanics. `transitions.js`, `run-plan.js`, `plan.js`, `gate.js` (scope
@@ -260,11 +263,22 @@ keeps it current. Superswarm never installs, pins or vendors it.
 At broker start, and again at the start of each run, the pack loader finds
 the installed superagent and imports its pack:
 
-1. `packs.superagent.path` in `superswarm.json`, if set (an explicit path,
-   also used by tests and development checkouts);
-2. otherwise the host's plugin install locations for OpenCode and Claude
-   Code. The exact paths each host uses must be confirmed during phase B
-   and written into `docs/`.
+1. `packs.superagent` in `superswarm.json`, if set: a path to the pack
+   module or to a superagent directory (development checkouts). When it is
+   set, nothing else is tried.
+2. `SUPERSWARM_SUPERAGENT_PACK`, the same kind of path (the tests use it).
+3. Superagent installed with npm under OpenCode's config directory
+   (`$OPENCODE_CONFIG_DIR` or `~/.config/opencode`, `node_modules/superagent`),
+   the fallback superagent's install guide gives.
+4. OpenCode's plugin cache (`$XDG_CACHE_HOME` or `~/.cache`,
+   `opencode/node_modules/superagent`). This path is from OpenCode's
+   behaviour as observed, not from its documentation: confirm it against a
+   real `opencode plugin add` install.
+5. A superagent checkout in superswarm's own `.deps/superagent/`.
+
+Claude Code's plugin locations are left to phase D, when superswarm runs
+there. `superswarm doctor` reports the pack it loaded and from where, or
+every place it looked.
 
 A run records the pack version it started with (`runs.workflow`, for
 example `superagent@2026.12.5`).
@@ -463,8 +477,9 @@ Phase A is the low-risk part and comes first.
   superagent release. Keep the action set in §3.2 small and additive, and
   bump the engine major only with a matching superagent pack ready.
 - **Install locations.** The loader depends on where each host installs
-  plugins, which superswarm does not control. `packs.superagent.path` is the
-  fallback, and `doctor` reports where it looked.
+  plugins, which superswarm does not control. `packs.superagent` (or
+  `SUPERSWARM_SUPERAGENT_PACK`) is the fallback, and `doctor` reports where
+  it looked.
 - **Generic means more ways to misuse it.** A `pipeline` run can fan out
   over any input. Budgets and provider caps stay mandatory defaults, and
   the `files` store's size caps apply per job.

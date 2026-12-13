@@ -20,8 +20,12 @@ only; Claude Code is not supported. What comes next is in the design spec,
 
 - Node 22.13 or later on `PATH` (the broker uses `node:sqlite`).
 - git 2.38 or later.
-- A running OpenCode server with superswarm installed as its plugin, so the
-  superagent roster (`implementer`, `task-reviewer`, …) exists there.
+- A running OpenCode server with superagent installed as its plugin (a
+  separate install: `opencode plugin add github:taylorelley/superagent`). It
+  brings the roster (`implementer`, `task-reviewer`, …) and the workflow pack
+  superswarm runs superagent plans with (`swarm-pack/` in superagent).
+  Superswarm finds the pack in the installed superagent: see
+  [Where the superagent pack comes from](#where-the-superagent-pack-comes-from).
 - For remote nodes only: `openssl` on the broker's machine (it makes the
   broker's certificate once), and the same requirements on each node.
 
@@ -326,6 +330,31 @@ broker restart does not throw away their work. A node keeps retrying while
 the broker is down; remember the broker exits after `idleExitMinutes`
 with no run executing, and `superswarm status` starts it again.
 
+## Where the superagent pack comes from
+
+Superswarm has no workflow of its own. Superagent plans run with the
+superagent workflow pack, which ships with superagent (`swarm-pack/`) so it
+always matches your superagent. Superswarm uses the first of:
+
+1. `packs.superagent` in `superswarm.json`: a path to a superagent directory
+   or to its `swarm-pack/index.js`. When it is set, nothing else is tried.
+2. The `SUPERSWARM_SUPERAGENT_PACK` environment variable: the same.
+3. `node_modules/superagent` in OpenCode's config directory
+   (`$OPENCODE_CONFIG_DIR`, default `~/.config/opencode`), where superagent's
+   install guide puts an npm install.
+4. `opencode/node_modules/superagent` in your cache directory
+   (`$XDG_CACHE_HOME`, default `~/.cache`), OpenCode's plugin cache. If
+   `doctor` does not find superagent installed with `opencode plugin add`,
+   set `packs.superagent` to where it is.
+5. `.deps/superagent` in superswarm's own package (the tests use this).
+
+`superswarm doctor` shows the pack it loaded (`workflow: superagent
+<version> from <path>`), or every place it looked. A broker keeps the pack
+version it started with; after you update superagent, restart the broker
+(`superswarm stop`, then start it again) and each run moves to the new version
+once none of its jobs is running. Remote nodes need superagent too, at the
+same version: a node with another version gets no jobs.
+
 ## Where state lives
 
 | Path | What |
@@ -351,7 +380,7 @@ All top level in `superswarm.json` (comments and trailing commas allowed;
 |---|---|---|
 | `enabled` | `true` | Offer `/swarm` and the skill. `SUPERSWARM_DISABLE=1` turns it off. |
 | `workflow` | `"superagent"` | The workflow pack runs use. |
-| `packs` | `{}` | Where a pack's module is, by id, e.g. `{ "superagent": "../superagent/swarm-pack/index.js" }`. |
+| `packs` | `{}` | Where a pack's module is, by id: a module file or a superagent directory, e.g. `{ "superagent": "../superagent" }`. Overrides the search below. |
 | `agentPrefix` | `""` | Prefix your host puts on agent names (superagent's `agents.prefix`). |
 | `verify` | `null` | Check run on every task and merged tree. |
 | `setup` | `null` | Run in each fresh worktree before checks, e.g. `npm ci`. |

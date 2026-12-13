@@ -38,7 +38,12 @@ export default [
   js.configs.recommended,
 
   {
-    ignores: ['node_modules/**', 'tests/brainstorm-server/node_modules/**', '.worktrees/**'],
+    ignores: [
+      'node_modules/**',
+      'tests/brainstorm-server/node_modules/**',
+      '.worktrees/**',
+      '.deps/**',
+    ],
   },
 
   // Everything under package.json's "type": "module" scope, plus explicit
