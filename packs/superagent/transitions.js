@@ -8,7 +8,7 @@
  * they depend on are integrated, and plan themselves (PLAN_EPIC) if the run
  * plan did not name a task plan.
  */
-import { globMatches, globsOverlap } from '../core/ownership.js';
+import { globMatches, globsOverlap } from '../../swarm/pack-api.js';
 import { parsePlan, criticalPathLengths } from './plan.js';
 import { checkEpicPlan, globWithin } from './run-plan.js';
 import { leadDecisionProblems, architectDecisionProblems } from './decisions.js';
@@ -39,7 +39,7 @@ import {
   UNMERGED_WORK,
 } from './records.js';
 
-/** @typedef {import('./store.js').Store} Store */
+/** @typedef {any} Store */
 
 export const MAX_FIX_ROUNDS = 5;
 export const RESUME_ROUNDS = 3;

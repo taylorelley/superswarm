@@ -6,8 +6,8 @@ import { git, gitOut } from '../../swarm/git.js';
 import { ensureExchange, fetchBase } from '../../swarm/exchange.js';
 import { createWorkspace } from '../../swarm/node/workspace.js';
 import { createSemaphore } from '../../swarm/semaphore.js';
-import { runJob, buildReviewPackage } from '../../swarm/node/jobs.js';
-import { parseStatus, parseVerdict } from '../../swarm/node/prompts.js';
+import { runJob, buildReviewPackage } from '../../packs/superagent/jobs.js';
+import { parseStatus, parseVerdict } from '../../packs/superagent/prompts.js';
 import { createFakeRunner } from './helpers/fake-runner.mjs';
 import { makeRepo, writeFile, commitAll, tmpDir } from './helpers/git-fixture.mjs';
 

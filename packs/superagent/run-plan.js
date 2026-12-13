@@ -6,7 +6,7 @@
  * approves it once; each epic's task plan is either named here (`**Plan:**`)
  * or written by the lead in a PLAN_EPIC job. Pure: text in, data out.
  */
-import { globMatches, globsOverlap } from '../core/ownership.js';
+import { globMatches, globsOverlap } from '../../swarm/pack-api.js';
 import { criticalPathLengths, createFenceTracker } from './plan.js';
 
 /**

@@ -10,11 +10,19 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { git, gitOut, isAncestor } from '../git.js';
-import { casRef, casRefs, commitFiles, ensureRef } from '../exchange.js';
-import { scopeGuard, runCheckTwice } from '../gate.js';
-import { runSetup } from '../setup.js';
-import { finalFixGlobs, getEpic, getRun, runContracts } from '../records.js';
+import {
+  git,
+  gitOut,
+  isAncestor,
+  casRef,
+  casRefs,
+  commitFiles,
+  ensureRef,
+  scopeGuard,
+  runCheckTwice,
+  runSetup,
+} from '../../swarm/pack-api.js';
+import { finalFixGlobs, getEpic, getRun, runContracts } from './records.js';
 
 // Paths are file names, never pathspec magic (a contract may be named `:x.txt`).
 const LITERAL = '--literal-pathspecs';
@@ -25,7 +33,7 @@ import {
   nextMergeCandidate,
   nextIntegration,
   nextContractChange,
-} from '../transitions.js';
+} from './transitions.js';
 
 const firstLine = (/** @type {unknown} */ text) =>
   String(text ?? '')
@@ -35,7 +43,7 @@ const firstLine = (/** @type {unknown} */ text) =>
 
 /**
  * @param {{
- *   store: import('../store.js').Store,
+ *   store: any,
  *   exchange: string,
  *   swarmDir: string,
  *   settings: any,

@@ -1,37 +1,16 @@
 // @ts-check
 /**
- * The scheduler: runs, leases, write locks, fencing and the reaper. Every
+ * The scheduler: runs, leases, claims, fencing and the reaper. Every
  * method is one synchronous SQLite transaction; the broker is the only caller.
- * What a finished job *means* is not decided here but in `applyResult`
- * (swarm/transitions.js).
+ * What a run holds and what a finished job *means* are not decided here but
+ * by the run's workflow pack (swarm/workflows.js).
  */
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { globsOverlap } from '../core/ownership.js';
-import { criticalPathLengths } from './plan.js';
-import { flatRunPlan, epicChainLengths } from './run-plan.js';
 import { newId } from './ids.js';
 import { newCredential, hashCredential } from './remote/tokens.js';
-import { runBranch, epicBranch } from './exchange.js';
-import {
-  WRITE_KINDS,
-  UNMERGED_WORK,
-  EPIC_WEIGHT,
-  emit,
-  setTask,
-  setRun,
-  getTask,
-  getEpic,
-  getRun,
-  readJob,
-  escalateTask,
-  escalateEpic,
-  checkRunStall,
-  checkBudget,
-  budgetUse,
-  insertTasks,
-  startEpic,
-} from './records.js';
+import { runBranch } from './exchange.js';
+import { emit, setRun, getRun, readJob, checkBudget, budgetUse } from './records.js';
 
 export const LOCAL_NODE_ID = 'local';
 
@@ -58,29 +37,28 @@ export const newRunId = (/** @type {string} */ planPath) => {
 
 /**
  * @typedef {{ id: string, epoch: number, kind: string, agent: string, runId: string, epicId: string | null, taskId: string | null, input: any, deadlineAt: number }} LeasedJob
- * @param {{ store: import('./store.js').Store, now?: () => number, leaseMs: number, deadlinesMin: Record<string, number>, maxInfraRetries?: number, affinityMs?: number, applyResult?: (o: { store: any, at: number, job: any, result: any }) => void }} opts
+ * @param {{ store: import('./store.js').Store, workflow: import('./workflows.js').WorkflowPack, now?: () => number, leaseMs: number, deadlinesMin: Record<string, number>, maxInfraRetries?: number, affinityMs?: number, applyResult?: (o: { store: any, at: number, job: any, result: any }) => void }} opts
  */
 export const createScheduler = ({
   store,
+  workflow,
   now = Date.now,
   leaseMs,
   deadlinesMin,
   maxInfraRetries = 3,
   affinityMs = 60_000,
-  applyResult = () => {},
+  applyResult = workflow.applyResult,
 }) => {
   /**
-   * Create a run. Give `runPlan` (with `epicPlans` for epics whose task plan
-   * is already written) for a run of epics, or `plan` for a flat plan, which
-   * runs as one epic. `runSha` is the run branch's first commit: `baseSha`,
-   * or the commit that adds the contracts.
+   * Create a run: its row here, the rest by the workflow (`initRun` gets
+   * `runId`, `planPath`, `runSha` and every other field given, such as the
+   * plan). `runSha` is the run branch's first commit: `baseSha`, or one the
+   * workflow made on top of it.
    * @param {{
    *   runId?: string, planPath: string, baseSha: string, runSha?: string, baseRef?: string | null,
-   *   plan?: import('./plan.js').Plan,
-   *   runPlan?: import('./run-plan.js').RunPlan,
-   *   epicPlans?: Record<string, import('./plan.js').Plan>,
    *   budget?: { usd?: number | null, tokens?: number | null },
-   *   options?: { adjudicate?: boolean, maxAdjudications?: number },
+   *   options?: object,
+   *   [field: string]: unknown,
    * }} o
    */
   const createRun = ({
@@ -88,15 +66,12 @@ export const createScheduler = ({
     baseSha,
     runSha = baseSha,
     baseRef = null,
-    plan,
-    runPlan = plan ? flatRunPlan(plan) : undefined,
-    epicPlans = plan ? { main: plan } : {},
     budget = {},
     options = {},
     runId = newRunId(planPath),
+    ...rest
   }) =>
     store.tx(() => {
-      if (!runPlan) throw new Error('createRun needs a plan or a run plan');
       const at = now();
       store.run(
         `INSERT INTO runs (id, plan_path, base_sha, base_ref, run_branch, status, budget_json, options_json, created_at, updated_at)
@@ -111,76 +86,11 @@ export const createScheduler = ({
         at,
         at,
       );
-      for (const c of runPlan.contracts)
-        store.run('INSERT INTO contracts (run_id, glob) VALUES (?, ?)', runId, c.path);
-      const chain = epicChainLengths(runPlan.epics);
-      /** @type {Map<string, string>} */
-      const epicIds = new Map();
-      let taskCount = 0;
-      for (const e of runPlan.epics) {
-        const epicId = newId('epic');
-        epicIds.set(e.slug, epicId);
-        const weight = chain.get(e.slug) ?? 1;
-        store.run(
-          `INSERT INTO epics (id, run_id, slug, title, branch, fork_sha, tip_sha, status, goal, write_globs,
-             verify_cmd, plan_path, priority, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'BLOCKED', ?, ?, ?, ?, ?, ?)`,
-          epicId,
-          runId,
-          e.slug,
-          e.title,
-          epicBranch(runId, e.slug),
-          runSha,
-          runSha,
-          e.goal,
-          JSON.stringify(e.writeGlobs),
-          e.verify,
-          e.planPath,
-          weight,
-          at,
-        );
-        const tasks = epicPlans[e.slug]?.tasks;
-        if (tasks?.length) {
-          insertTasks(store, at, {
-            runId,
-            epicId,
-            tasks,
-            basePriority: (weight - 1) * EPIC_WEIGHT,
-            lengths: criticalPathLengths(tasks),
-          });
-          taskCount += tasks.length;
-        }
-      }
-      for (const e of runPlan.epics) {
-        for (const d of e.deps)
-          store.run('INSERT INTO epic_deps VALUES (?, ?)', epicIds.get(e.slug), epicIds.get(d));
-      }
-      emit(store, at, runId, 'RUN', runId, 'CREATED', {
-        planPath,
-        epics: runPlan.epics.length,
-        tasks: taskCount,
-      });
-      for (const e of runPlan.epics.filter((x) => !x.deps.length)) {
-        startEpic(store, at, /** @type {string} */ (epicIds.get(e.slug)), runSha);
-      }
+      workflow.initRun(store, at, { ...rest, runId, planPath, runSha });
       // A zero budget pauses the run before anything is leased.
       checkBudget(store, at, runId);
       return runId;
     });
-
-  /** Write globs held by unmerged tasks (other than `exceptTaskId`) and running final fixes. */
-  const heldLocks = (/** @type {string | null} */ exceptTaskId) => [
-    ...store
-      .all(
-        `SELECT id, write_globs FROM tasks WHERE status IN (${UNMERGED_WORK.map(() => '?').join(', ')})`,
-        ...UNMERGED_WORK,
-      )
-      .filter((row) => row.id !== exceptTaskId)
-      .flatMap((row) => JSON.parse(row.write_globs)),
-    ...store
-      .all("SELECT input_json FROM jobs WHERE status = 'LEASED' AND kind = 'FINAL_FIX'")
-      .flatMap((row) => JSON.parse(row.input_json).writeGlobs ?? []),
-  ];
 
   /** @param {string} nodeId @param {number} capacity @returns {LeasedJob[]} */
   const lease = (nodeId, capacity) =>
@@ -201,26 +111,8 @@ export const createScheduler = ({
         const job = readJob(row);
         const prefer = job.input.preferNode;
         if (prefer && prefer !== nodeId && at - job.created_at < affinityMs) continue;
-        if (WRITE_KINDS.has(job.kind)) {
-          const held = heldLocks(job.task_id);
-          const globs = job.input.writeGlobs ?? [];
-          if (globs.some((/** @type {string} */ g) => held.some((h) => globsOverlap(g, h))))
-            continue;
-        }
-        let input = job.input;
-        if (job.kind === 'IMPLEMENT') {
-          const task = getTask(store, job.task_id);
-          const fork = task.fork_sha ?? getEpic(store, job.epic_id).tip_sha;
-          input = { ...input, startSha: fork, forkSha: fork };
-          setTask(store, at, task.id, {
-            status: 'IMPLEMENTING',
-            fork_sha: fork,
-            agent_node: nodeId,
-          });
-        } else if (job.kind === 'PLAN_EPIC') {
-          // An approved contract change may have moved the epic while this waited.
-          input = { ...input, startSha: getEpic(store, job.epic_id).tip_sha };
-        }
+        if (workflow.claimConflict(store, job)) continue;
+        const input = workflow.prepareLease(store, at, job, nodeId);
         const epoch = job.lease_epoch + 1;
         const deadlineAt = at + (deadlinesMin[job.kind] ?? 45) * 60_000;
         store.run(
@@ -301,9 +193,7 @@ export const createScheduler = ({
         job.id,
       );
       emit(store, at, job.run_id, 'JOB', job.id, 'FAILED', { reason });
-      const why = `infrastructure: ${reason} (${retries} attempts)`;
-      if (job.task_id) escalateTask(store, at, job.task_id, why, { adjudicate: false });
-      else if (job.epic_id) escalateEpic(store, at, job.epic_id, why);
+      workflow.onJobFailed(store, at, job, `infrastructure: ${reason} (${retries} attempts)`);
       return;
     }
     store.run(
@@ -627,7 +517,7 @@ export const createScheduler = ({
       }
       setRun(store, at, runId, { status: 'EXECUTING', reason: null });
       emit(store, at, runId, 'RUN', runId, 'RESUMED');
-      checkRunStall(store, at, runId);
+      workflow.afterResume(store, at, runId);
       return true;
     });
 
@@ -643,22 +533,12 @@ export const createScheduler = ({
         at,
         runId,
       );
-      store.run(
-        "UPDATE tasks SET status = 'CANCELLED', updated_at = ? WHERE run_id = ? AND status != 'MERGED'",
-        at,
-        runId,
-      );
-      store.run(
-        "UPDATE epics SET status = 'ABORTED', updated_at = ? WHERE run_id = ? AND status != 'INTEGRATED'",
-        at,
-        runId,
-      );
+      workflow.cancelRun(store, at, runId);
       emit(store, at, runId, 'RUN', runId, 'CANCELLED');
       return true;
     });
 
-  /** A snapshot of the ten most recent runs, for `/swarm status`. */
-  /** The ten newest runs, or just run `runId`. @param {string} [runId] */
+  /** The ten newest runs, or just run `runId`, for `/swarm status`. @param {string} [runId] */
   const status = (runId) =>
     store
       .all(
@@ -667,38 +547,26 @@ export const createScheduler = ({
          FROM runs ${runId === undefined ? 'ORDER BY created_at DESC LIMIT 10' : 'WHERE id = ?'}`,
         ...(runId === undefined ? [] : [runId]),
       )
-      .map((run) => ({
-        ...run,
-        budget: JSON.parse(run.budget_json),
-        tasks: store.all(
-          `SELECT t.id, t.n, t.title, t.status, t.reason, t.fix_round, e.slug AS epic
-           FROM tasks t JOIN epics e ON e.id = t.epic_id WHERE t.run_id = ? ORDER BY e.priority DESC, e.slug, t.n`,
-          run.id,
-        ),
-        epics: store.all(
-          `SELECT e.id, e.slug, e.title, e.status, e.reason,
-             (SELECT COUNT(*) FROM tasks t WHERE t.epic_id = e.id AND t.status = 'MERGED') AS merged,
-             (SELECT COUNT(*) FROM tasks t WHERE t.epic_id = e.id AND t.status != 'CANCELLED') AS total
-           FROM epics e WHERE e.run_id = ? ORDER BY e.priority DESC, e.slug`,
-          run.id,
-        ),
-        rulings: store
-          .all(
-            "SELECT entity, entity_id, payload, at FROM events WHERE run_id = ? AND type = 'RULING' ORDER BY seq",
+      .map((run) => {
+        // The workflow's view (e.g. tasks and epics), with its running jobs after the rulings.
+        const { leased, ...detail } = workflow.describeRun(store, run);
+        return {
+          ...run,
+          budget: JSON.parse(run.budget_json),
+          ...detail,
+          rulings: store
+            .all(
+              "SELECT entity, entity_id, payload, at FROM events WHERE run_id = ? AND type = 'RULING' ORDER BY seq",
+              run.id,
+            )
+            .map((e) => ({ ...e, payload: JSON.parse(e.payload) })),
+          leased,
+          events: store.all(
+            'SELECT type, entity, entity_id, payload, at FROM events WHERE run_id = ? ORDER BY seq DESC LIMIT 15',
             run.id,
-          )
-          .map((e) => ({ ...e, payload: JSON.parse(e.payload) })),
-        leased: store.all(
-          `SELECT j.id, j.kind, j.lease_node, j.lease_epoch, j.updated_at, t.n, e.slug AS epic
-           FROM jobs j LEFT JOIN tasks t ON t.id = j.task_id LEFT JOIN epics e ON e.id = j.epic_id
-           WHERE j.run_id = ? AND j.status = 'LEASED' ORDER BY j.updated_at`,
-          run.id,
-        ),
-        events: store.all(
-          'SELECT type, entity, entity_id, payload, at FROM events WHERE run_id = ? ORDER BY seq DESC LIMIT 15',
-          run.id,
-        ),
-      }));
+          ),
+        };
+      });
 
   return {
     createRun,

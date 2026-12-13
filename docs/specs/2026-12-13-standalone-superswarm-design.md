@@ -118,6 +118,18 @@ lists that today hard-code superagent's states into the schema.
 
 ### 3.2 The pack interface
 
+> **Phase A result (2026-12-13).** The interface as built is the hook list
+> in `swarm/workflows.js` (`WorkflowPack`), engine API 1. It is coarser
+> than the sketch below: the pack's hooks run inside the scheduler's
+> transaction with the store (`initRun`, `claimConflict`, `prepareLease`,
+> `applyResult`, `onJobFailed`, `cancelRun`, `afterResume`, `describeRun`,
+> `retry`), the pack owns its own background worker (`createIntegrator`,
+> the merge queue for superagent), and it runs its jobs on the node
+> (`runJob`). A pack imports engine code only from `swarm/pack-api.js`.
+> Moving today's code behind this interface needed no behaviour change; the
+> declarative action set below is the target for phase C, when a second
+> pack (`pipeline`) shows which parts are really shared.
+
 A pack is an ES module (JavaScript, JSDoc, `// @ts-check`, no runtime
 dependencies, as now). Transitions stay **pure and declarative**: they
 return actions, and the broker applies them in one transaction. That keeps
@@ -144,7 +156,7 @@ export default {
       role: 'implementer',       // a role the pack maps to an agent (§4.2)
       deadlineMinutes: 45,
       workspace: 'write',        // none | read | write
-      prompt: (packet) => string,       // built on the broker; nodes only run it
+      prompt: (packet) => string,
       parse: (reply, files) => Result,  // schema-checked; one in-session retry
       gates: ['scope', 'verify'],
     },
@@ -253,9 +265,7 @@ the installed superagent and imports its pack:
    and written into `docs/`.
 
 A run records the pack version it started with (`runs.workflow`, for
-example `superagent@2026.12.5`). The broker builds every job's prompt and
-parses every result, so only the coordinator's copy of the pack matters for
-behaviour.
+example `superagent@2026.12.5`).
 
 **Compatibility without pinning.** Instead of a version range on
 superagent, the pack declares the engine API it implements (`engine: '^1'`).
@@ -272,11 +282,16 @@ cannot read the run's state, the run pauses with a message instead of
 guessing.
 
 **Nodes.** Worker nodes need superagent installed too, because the workers
-are superagent's agents, but they do not run pack code. Each node reports
-its superagent version and the agents it offers when it joins. The broker
-leases a superagent job only to a node that has the job's agent. A node on
-an older superagent gets a `doctor` warning, not a refusal, unless an agent
-the pack needs is missing.
+are superagent's agents, and they run the pack's job code. Phase A showed
+that this cannot move to the broker: a job is a multi-turn conversation in
+one agent session on the node's worktree (gate failures go back to the same
+session, the lead and plan reviewer go several rounds, a bad decision gets
+one retry in the same session). So each node loads the pack from its own
+superagent install, as the broker does. Each node reports its pack version
+and the agents it offers when it joins. The broker leases a superagent job
+only to a node with the same pack version as the run and the job's agent;
+a node on another version gets a `doctor` warning and no jobs from that
+run, until it updates superagent.
 
 | Needs | Comes from |
 |---|---|
@@ -408,8 +423,8 @@ roster leave this repository. `AGENTS.md` drops the upstream-sync rules.
 
 | Phase | Work | Exit check |
 |---|---|---|
-| A. Separate in place | Define the pack interface. Move the superagent workflow into `packs/superagent/` behind it, with the git mechanics split out as the `git` store. Move prompt building and result parsing to the broker. Move the glob helpers into `swarm/`. No renames yet. | `tests/swarm` passes unchanged. `swarm/` imports nothing from `core/`, `.opencode/` or `packs/superagent/`. |
-| B. Stand alone | Move the pack to superagent (changes 1, 2 and 4 in §6). Add the pack loader and engine conformance module. Rename to §7. Remove the inherited tree. Add node agent routing. Add `superswarm migrate`. | Superswarm and superagent install side by side in OpenCode. A superagent run plan runs on the swarm, loading the pack from the installed superagent, with the same behaviour as today. Updating superagent mid-run switches at a safe point. Migration tested on a phase 3 database. |
+| A. Separate in place (**done 2026-12-13**) | Define the pack interface. Move the superagent workflow into `packs/superagent/` behind it, with the git mechanics left in the engine as the `git` store. Move the glob helpers into `swarm/`. No renames yet. | `tests/swarm` passes with only import paths changed and the pack passed to `createScheduler`. `swarm/` imports nothing from `core/` or `packs/superagent/`, and from `.opencode/` only the config loader that phase B replaces (`tests/swarm/boundary.test.mjs`). |
+| B. Stand alone | Move the pack to superagent (changes 1, 2 and 4 in §6). Point the pack loader at the installed superagent, and add the engine conformance module. Give the pack's imports of `swarm/pack-api.js` a home that works from another package (passed in at load, or a published module). Rename the engine's `tasks`/`epics` tables to items and groups and drop their status `CHECK` lists (schema 4). Record the pack version per run and route jobs by node pack version. Rename to §7. Remove the inherited tree. Add node agent routing. Add `superswarm migrate`. | Superswarm and superagent install side by side in OpenCode. A superagent run plan runs on the swarm, loading the pack from the installed superagent, with the same behaviour as today. Updating superagent mid-run switches at a safe point. Migration tested on a phase 3 database. |
 | C. General workflows | `files` store and its fenced endpoints. `pipeline` pack and its format. Two worked examples, one non-coding. | A `pipeline` run with remote nodes, a restart mid-run, a review loop that hits its round limit, and a budget stop. |
 | D. Claude Code | `claude` runner. Claude Code host plugin with an MCP server to the broker. Change 3 in §6. | The superagent pack runs with Claude Code as coordinator and as worker, and the `pipeline` example does too. |
 

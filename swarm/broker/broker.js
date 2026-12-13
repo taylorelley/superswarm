@@ -1,35 +1,23 @@
 // @ts-check
 /**
- * The broker: owns the blackboard, the scheduler, the merge queue and the
- * built-in local node, for one repository. `swarm/cli.js broker` runs one
- * per repository; everything else talks to it over loopback HTTP.
+ * The broker: owns the blackboard, the scheduler, the workflow's merge
+ * queue and the built-in local node, for one repository. `swarm/cli.js
+ * broker` runs one per repository; everything else talks to it over
+ * loopback HTTP. What a run means comes from its workflow pack.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { git, gitOut } from '../git.js';
 import { openStore } from '../store.js';
-import { parsePlan } from '../plan.js';
-import { isRunPlan, parseRunPlan, flatRunPlan, checkEpicPlan } from '../run-plan.js';
-import { panelSnapshot, writePanelSnapshot } from '../panel.js';
+import { writePanelSnapshot, PANEL_VERSION } from '../panel.js';
 import { createScheduler, newRunId, LOCAL_NODE_ID } from '../scheduler.js';
-import { applyJobResult, retryEntity } from '../transitions.js';
-import {
-  ensureExchange,
-  fetchBase,
-  createRunRefs,
-  commitFiles,
-  syncBack,
-  runBranch,
-  stackBranch,
-  publishStack,
-} from '../exchange.js';
+import { loadWorkflow } from '../workflows.js';
+import { ensureExchange, fetchBase, syncBack, runBranch } from '../exchange.js';
 import { createSemaphore } from '../semaphore.js';
 import { createLocalClient } from '../client-local.js';
 import { createNodeDaemon } from '../node/daemon.js';
 import { createWorkspace, repoKeyFor } from '../node/workspace.js';
-import { runJob } from '../node/jobs.js';
-import { createIntegrator } from './integrator.js';
 import { ensureSwarmDir, homeDir, packageVersion } from '../paths.js';
 import { startRemoteServer } from '../remote/server.js';
 import { ensureCert } from '../remote/tls.js';
@@ -74,6 +62,7 @@ export const clearStaleGitLocks = (gitDir) => {
  *   repoRoot: string,
  *   settings: any,
  *   runnerFactory: (swarm: any) => { run: (req: any) => Promise<any> },
+ *   workflow?: import('../workflows.js').WorkflowPack,
  *   log?: (msg: string) => void,
  *   now?: () => number,
  *   tickMs?: number,
@@ -84,20 +73,22 @@ export const createBroker = async ({
   repoRoot,
   settings,
   runnerFactory,
+  workflow: given,
   log = () => {},
   now = Date.now,
   tickMs = 5000,
   onIdle = () => {},
 }) => {
   const swarm = settings.swarm;
+  const workflow = given ?? (await loadWorkflow(swarm, repoRoot));
   const swarmDir = ensureSwarmDir(repoRoot);
   const store = openStore(path.join(swarmDir, 'swarm.db'));
   const scheduler = createScheduler({
     store,
+    workflow,
     now,
     leaseMs: swarm.leaseMs,
     deadlinesMin: swarm.deadlines,
-    applyResult: applyJobResult,
   });
   const recovered = scheduler.recoverAfterRestart(swarm.restartGraceMs);
   if (recovered.requeued) log(`requeued ${recovered.requeued} job(s) the last broker left running`);
@@ -118,7 +109,7 @@ export const createBroker = async ({
   /** @type {ReturnType<typeof createNodeDaemon> | null} */
   let daemon = null;
 
-  const integrator = createIntegrator({
+  const integrator = workflow.createIntegrator({
     store,
     exchange,
     swarmDir,
@@ -134,7 +125,8 @@ export const createBroker = async ({
 
   const writePanel = () => {
     const [latestRun] = scheduler.status();
-    if (latestRun) writePanelSnapshot(swarmDir, panelSnapshot(latestRun, now()));
+    if (latestRun)
+      writePanelSnapshot(swarmDir, workflow.panelSnapshot(latestRun, now(), PANEL_VERSION));
   };
 
   const onChange = () => {
@@ -173,7 +165,7 @@ export const createBroker = async ({
       },
       maxAgentJobs: swarm.maxAgentJobs,
       heartbeatMs: swarm.heartbeatMs,
-      execute: (job, signal) => runJob(job, ctx, signal),
+      execute: (job, signal) => workflow.runJob(job, ctx, signal),
       log,
     });
     await daemon.start();
@@ -181,6 +173,7 @@ export const createBroker = async ({
 
   /** The job settings a remote node gets at register: the repository's, not its own. */
   const jobSettings = () => ({
+    workflow: workflow.id,
     verify: swarm.verify,
     setup: swarm.setup,
     setupCache: swarm.setupCache,
@@ -331,39 +324,13 @@ export const createBroker = async ({
     }
   };
 
-  /**
-   * Read a plan: a run plan of epics (with any task plans it names), or a
-   * flat plan, which runs as one epic.
-   * @param {string} abs
-   */
-  const readPlan = (abs) => {
-    const text = fs.readFileSync(abs, 'utf8');
-    if (!isRunPlan(text)) {
-      const plan = parsePlan(text);
-      return { runPlan: flatRunPlan(plan), epicPlans: { main: plan }, flat: true };
-    }
-    const runPlan = parseRunPlan(text);
-    /** @type {Record<string, import('../plan.js').Plan>} */
-    const epicPlans = {};
-    const contracts = runPlan.contracts.map((c) => c.path);
-    for (const e of runPlan.epics) {
-      if (!e.planPath) continue;
-      const plan = parsePlan(fs.readFileSync(insideRepo(e.planPath), 'utf8'));
-      const problems = checkEpicPlan(plan, { writeGlobs: e.writeGlobs, contracts });
-      if (problems.length)
-        throw new Error(`epic ${e.slug} (${e.planPath}): ${problems.join('; ')}`);
-      epicPlans[e.slug] = plan;
-    }
-    return { runPlan, epicPlans, flat: false };
-  };
-
   /** @param {{ planPath: string, budget?: { usd?: number | null, tokens?: number | null } }} o */
   const startRun = async ({ planPath, budget = {} }) => {
     // A cap that is not a number would leave the run silently uncapped: fail closed.
     checkAmounts({ usd: swarm.budget?.usd, tokens: swarm.budget?.tokens }, 'swarm.budget.');
     checkAmounts({ usd: budget?.usd, tokens: budget?.tokens });
     const abs = insideRepo(planPath);
-    const { runPlan, epicPlans, flat } = readPlan(abs);
+    const plan = workflow.readPlan(abs, { insideRepo });
     const rel = path.relative(repoRoot, abs);
     await ensureNode();
     /** @type {string[]} */
@@ -375,24 +342,15 @@ export const createBroker = async ({
     }
     const runId = newRunId(rel);
     const baseSha = await fetchBase({ exchange, repoRoot, runId });
-    const runSha = runPlan.contracts.length
-      ? await commitFiles({
-          repo: exchange,
-          parent: baseSha,
-          files: runPlan.contracts,
-          message: `superswarm: contracts for ${runId}`,
-        })
-      : baseSha;
-    await createRunRefs({ exchange, runId, baseSha, runSha, epicSlug: flat ? 'main' : null });
+    const { runSha, init, summary } = await workflow.prepareRun({ exchange, runId, baseSha, plan });
     const baseRef =
       (
         await git(repoRoot, ['symbolic-ref', '--short', '-q', 'HEAD'], { allowFail: true })
       ).stdout.trim() || null;
     scheduler.createRun({
       runId,
+      ...init,
       planPath: rel,
-      runPlan,
-      epicPlans,
       baseSha,
       runSha,
       baseRef,
@@ -400,25 +358,12 @@ export const createBroker = async ({
         usd: budget.usd ?? swarm.budget?.usd ?? null,
         tokens: budget.tokens ?? swarm.budget?.tokens ?? null,
       },
-      options: {
-        adjudicate: swarm.adjudicate !== false,
-        maxAdjudications: swarm.maxAdjudications ?? 2,
-      },
+      options: workflow.runOptions(swarm),
     });
     idleSince = now();
     onChange();
-    const tasks = Object.values(epicPlans).reduce((n, p) => n + p.tasks.length, 0);
-    log(
-      `run ${runId} started from ${baseSha.slice(0, 10)}: ${runPlan.epics.length} epic(s), ${tasks} task(s) planned`,
-    );
-    return {
-      runId,
-      branch: runBranch(runId),
-      epics: runPlan.epics.length,
-      tasks,
-      contracts: runPlan.contracts.length,
-      warnings,
-    };
+    log(`run ${runId} started from ${baseSha.slice(0, 10)}: ${workflow.describeStart(summary)}`);
+    return { runId, branch: runBranch(runId), ...summary, warnings };
   };
 
   /** @param {string} runId */
@@ -428,6 +373,7 @@ export const createBroker = async ({
       : runId;
 
   return {
+    workflow,
     startRun,
     status: () => ({
       runs: scheduler.status(),
@@ -463,7 +409,7 @@ export const createBroker = async ({
     /** @param {string} id a task or epic id */
     retry: async (id) => {
       await ensureNode();
-      const r = retryEntity(store, now(), id);
+      const r = workflow.retry(store, now(), id);
       onChange();
       return r;
     },
@@ -473,36 +419,9 @@ export const createBroker = async ({
       await syncBack({ repoRoot, exchange, runId: id });
       return { branch: runBranch(id) };
     },
-    /**
-     * One branch per integrated epic, in the order they reached the run
-     * branch, each at the run-branch commit that merged it: a stack of
-     * PRs whose diffs are one epic each. Copied into the repository.
-     * @param {string} runId
-     */
-    stack: async (runId) => {
-      const id = latest(runId);
-      const run = store.get('SELECT * FROM runs WHERE id = ?', id);
-      if (!run) throw new Error(`no run ${runId}`);
-      const integrated = store.all(
-        `SELECT slug, title, run_sha FROM epics WHERE run_id = ? AND status = 'INTEGRATED'
-         ORDER BY integrated_at, id`,
-        id,
-      );
-      if (!integrated.length) throw new Error(`no epic of run ${id} has been integrated yet`);
-      /** @type {{ branch: string, slug: string, title: string, sha: string }[]} */
-      const layers = [];
-      for (const e of integrated) {
-        if (layers.at(-1)?.sha === e.run_sha) continue;
-        layers.push({
-          branch: stackBranch(id, layers.length + 1, e.slug),
-          slug: e.slug,
-          title: e.title,
-          sha: e.run_sha,
-        });
-      }
-      await publishStack({ repoRoot, exchange, runId: id, layers });
-      return { runId: id, status: run.status, base: run.base_ref ?? run.base_sha, layers };
-    },
+    /** The workflow's stack of branches for a run (one per integrated epic). @param {string} runId */
+    stack: async (runId) =>
+      workflow.stack({ store, repoRoot, exchange, runId: latest(runId) ?? runId }),
     invite,
     nodes: () => scheduler.listNodes(),
     /** @param {string} idOrName */

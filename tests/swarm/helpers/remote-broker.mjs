@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openStore } from '../../../swarm/store.js';
 import { createScheduler } from '../../../swarm/scheduler.js';
+import superagent from '../../../packs/superagent/index.js';
 import { ensureExchange } from '../../../swarm/exchange.js';
 import { git, gitOut } from '../../../swarm/git.js';
 import { signToken, ensureSecret } from '../../../swarm/remote/tokens.js';
@@ -52,6 +53,7 @@ export const remoteBroker = async (t) => {
   const store = openStore(path.join(swarmDir, 'swarm.db'));
   const results = [];
   const scheduler = createScheduler({
+    workflow: superagent,
     store,
     now: () => clock.t,
     leaseMs: 90_000,

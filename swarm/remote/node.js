@@ -13,7 +13,7 @@ import { createRemoteClient, fetchPeerCert, BrokerError } from './client.js';
 import { readToken } from './tokens.js';
 import { createNodeDaemon } from '../node/daemon.js';
 import { createWorkspace, repoKeyFor } from '../node/workspace.js';
-import { runJob } from '../node/jobs.js';
+import { loadWorkflow } from '../workflows.js';
 import { createSemaphore } from '../semaphore.js';
 import { uploadRef } from './git-http.js';
 import { packageVersion } from '../paths.js';
@@ -162,6 +162,7 @@ export const runRemoteNode = async ({
   enrollment: e,
   home,
   runnerFactory,
+  workflow: given,
   log = () => {},
   retryMs = 5000,
   signal,
@@ -262,6 +263,8 @@ export const runRemoteNode = async ({
     // Finished work survives a broker restart: keep pushing while it is down.
     pushRetryMs: 10 * 60_000,
   });
+  // The broker names its workflow; this node runs that pack's jobs.
+  const workflow = given ?? (await loadWorkflow({ workflow: settings().workflow }));
   const runner = runnerFactory({ runner: e.runner, opencode: e.opencode });
   const ctx = {
     runner,
@@ -285,7 +288,7 @@ export const runRemoteNode = async ({
     maxAgentJobs: e.maxAgentJobs,
     heartbeatMs: settings().heartbeatMs ?? 30000,
     pollMs: settings().pollMs ?? 2000,
-    execute: (job, signal) => runJob(job, /** @type {any} */ (ctx), signal),
+    execute: (job, signal) => workflow.runJob(job, /** @type {any} */ (ctx), signal),
     log,
   });
   if (!stopped) await daemon.start();

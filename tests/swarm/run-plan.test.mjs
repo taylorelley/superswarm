@@ -8,8 +8,8 @@ import {
   flatRunPlan,
   epicChainLengths,
   RunPlanError,
-} from '../../swarm/run-plan.js';
-import { parsePlan } from '../../swarm/plan.js';
+} from '../../packs/superagent/run-plan.js';
+import { parsePlan } from '../../packs/superagent/plan.js';
 
 const RUN_PLAN = `# Billing Run Plan
 

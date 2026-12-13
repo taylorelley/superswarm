@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore } from '../../swarm/store.js';
 import { createScheduler, StaleLeaseError, newRunId } from '../../swarm/scheduler.js';
+import superagent from '../../packs/superagent/index.js';
 
 const BASE = 'a'.repeat(40);
 const task = (n, writeGlobs, deps = []) => ({
@@ -19,6 +20,7 @@ const setup = (tasks, opts = {}) => {
   const results = [];
   const store = openStore(':memory:');
   const scheduler = createScheduler({
+    workflow: superagent,
     store,
     now: () => clock.t,
     leaseMs: 90_000,

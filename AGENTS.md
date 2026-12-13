@@ -35,8 +35,9 @@ changes keep merging cleanly, with these differences:
 changes, branch, run `git fetch upstream && git merge upstream/main`, resolve,
 run every test suite, and open a PR. Merge rather than rebase, so the shared
 history stays intact. Changes to inherited files should be small and local,
-so these merges stay cheap. New swarm code goes under `swarm/` and its own
-skills.
+so these merges stay cheap. New swarm code goes under `swarm/` (engine) or
+`packs/` (workflow), and its own skills. `tests/swarm/boundary.test.mjs`
+keeps the engine free of workflow code.
 
 ## Layout
 
@@ -48,7 +49,8 @@ skills.
 - `.opencode/tui/` — the OpenCode TUI sidebar panel entry point
 - `.claude-plugin/` — the Claude Code plugin manifest and marketplace
 - `claude-code/` — the Claude Code hooks module (`superagent.js`) and its pure translations (`lib/`)
-- `swarm/` — the swarm layer: broker, node daemon, protocol, CLI (from phase 1)
+- `swarm/` — the swarm engine: broker, scheduler, node daemon, remote nodes, git store, CLI. It knows no workflow: `swarm/workflows.js` defines the pack interface and loads packs, and `swarm/pack-api.js` is the only engine module a pack may import
+- `packs/superagent/`: the superagent workflow as a pack (run plans, transitions, merge queue, job runners, prompts). It moves to the superagent repository in phase B of `docs/specs/2026-12-13-standalone-superswarm-design.md`
 - `docs/specs/` — design records, including the swarm design
 - `docs/superagent.md` — the agent-team layer: roster, per-slot model routing, job board, council
 - `docs/claude-code.md` — how the team lands in Claude Code, and where the hosts differ

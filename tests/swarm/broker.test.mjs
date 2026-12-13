@@ -6,7 +6,7 @@ import { resolveSettings } from '../../core/config.js';
 import { gitOut } from '../../swarm/git.js';
 import { createBroker } from '../../swarm/broker/broker.js';
 import { startHttp } from '../../swarm/broker/http.js';
-import { renderStatus } from '../../swarm/render.js';
+import { renderStatus } from '../../packs/superagent/render.js';
 import { createRunner } from './helpers/fake-runner-module.mjs';
 import { makeRepo, writeFile, commitAll, tmpDir } from './helpers/git-fixture.mjs';
 

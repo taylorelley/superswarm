@@ -5,7 +5,7 @@
  */
 import { spawn } from 'node:child_process';
 import { git } from './git.js';
-import { globMatches } from '../core/ownership.js';
+import { globMatches } from './globs.js';
 
 export const ALWAYS_PROTECTED = ['.swarm/**', '.superagent/**'];
 

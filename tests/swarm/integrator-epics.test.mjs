@@ -4,7 +4,8 @@ import path from 'node:path';
 import { git, gitOut, isAncestor } from '../../swarm/git.js';
 import { openStore } from '../../swarm/store.js';
 import { createScheduler } from '../../swarm/scheduler.js';
-import { applyJobResult } from '../../swarm/transitions.js';
+import superagent from '../../packs/superagent/index.js';
+import { applyJobResult } from '../../packs/superagent/transitions.js';
 import {
   ensureExchange,
   fetchBase,
@@ -13,7 +14,7 @@ import {
   epicBranch,
   runBranch,
 } from '../../swarm/exchange.js';
-import { createIntegrator } from '../../swarm/broker/integrator.js';
+import { createIntegrator } from '../../packs/superagent/integrator.js';
 import { createSemaphore } from '../../swarm/semaphore.js';
 import { makeRepo, writeFile, commitAll, tmpDir } from './helpers/git-fixture.mjs';
 
@@ -71,6 +72,7 @@ const setup = async (
   await createRunRefs({ exchange, runId: 'r1', baseSha, runSha });
   const store = openStore(':memory:');
   const scheduler = createScheduler({
+    workflow: superagent,
     store,
     leaseMs: 90_000,
     deadlinesMin: {},

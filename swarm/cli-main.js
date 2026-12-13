@@ -21,7 +21,8 @@ import {
   brokerInfoPath,
 } from './broker/process.js';
 import { createRunner as createOpenCodeRunner } from './node/runner-opencode.js';
-import { renderStatus, renderRulings, renderStack, renderNodes } from './render.js';
+import { renderNodes } from './render.js';
+import { loadWorkflow } from './workflows.js';
 import { runDoctor } from './doctor.js';
 import { packageVersion, homeDir } from './paths.js';
 import { createOpenCodeRunner as openCodeRunnerAt } from './node/runner-opencode.js';
@@ -373,6 +374,8 @@ export const main = async (argv) => {
   }
 
   const broker = () => ensureBroker(repoRoot, { cliPath: CLI_PATH });
+  /** The repository's workflow pack, which renders its runs. */
+  const workflow = () => loadWorkflow(settings.swarm, repoRoot);
   const run = rest[0] ?? 'latest';
 
   switch (command) {
@@ -388,10 +391,7 @@ export const main = async (argv) => {
       };
       const r = await callBroker(await broker(), 'POST', '/api/runs', { planPath, budget });
       for (const w of r.warnings) console.log(`warning: ${w}`);
-      const shape =
-        r.epics > 1 || r.contracts
-          ? `${r.epics} epics, ${r.tasks} tasks planned so far${r.contracts ? `, ${r.contracts} contract(s)` : ''}`
-          : `${r.tasks} tasks`;
+      const shape = (await workflow()).render.started(r);
       console.log(`started run ${r.runId}: ${shape}. The result lands on branch ${r.branch}.`);
       console.log('Follow it with: superswarm status');
       return 0;
@@ -410,7 +410,7 @@ export const main = async (argv) => {
       console.log(
         flags.json
           ? JSON.stringify(status, null, 2)
-          : renderStatus(status, { all: Boolean(flags.all) }),
+          : (await workflow()).render.status(status, { all: Boolean(flags.all) }),
       );
       return 0;
     }
@@ -425,7 +425,7 @@ export const main = async (argv) => {
             : status.runs.find((/** @type {any} */ x) => x.id === run);
         if (!r) throw new Error(`no run ${run}`);
         if (['DONE', 'FAILED', 'CANCELLED', 'PAUSED'].includes(r.status)) {
-          console.log(renderStatus({ ...status, runs: [r] }));
+          console.log((await workflow()).render.status({ ...status, runs: [r] }));
           return r.status === 'DONE' ? 0 : 1;
         }
         if (Date.now() > end) {
@@ -437,7 +437,9 @@ export const main = async (argv) => {
     }
     case 'rulings': {
       const r = await callBroker(await broker(), 'GET', `/api/runs/${encodeURIComponent(run)}`);
-      console.log(flags.json ? JSON.stringify(r.rulings, null, 2) : renderRulings(r));
+      console.log(
+        flags.json ? JSON.stringify(r.rulings, null, 2) : (await workflow()).render.rulings(r),
+      );
       return 0;
     }
     case 'stack': {
@@ -446,7 +448,7 @@ export const main = async (argv) => {
         'POST',
         `/api/runs/${encodeURIComponent(run)}/stack`,
       );
-      console.log(flags.json ? JSON.stringify(r, null, 2) : renderStack(r));
+      console.log(flags.json ? JSON.stringify(r, null, 2) : (await workflow()).render.stack(r));
       return 0;
     }
     case 'pause':
@@ -484,13 +486,7 @@ export const main = async (argv) => {
         'POST',
         `/api/retry/${encodeURIComponent(rest[0])}`,
       );
-      console.log(
-        r.kind === 'task'
-          ? `task ${r.n} queued again from scratch`
-          : r.replanned
-            ? 'epic queued to be planned again'
-            : 'epic queued for its final review again',
-      );
+      console.log((await workflow()).render.retried(r));
       return 0;
     }
     case 'invite': {
