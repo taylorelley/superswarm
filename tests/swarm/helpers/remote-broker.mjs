@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openStore } from '../../../swarm/store.js';
 import { createScheduler } from '../../../swarm/scheduler.js';
+import superagent from '../../../packs/superagent/index.js';
 import { ensureExchange } from '../../../swarm/exchange.js';
 import { git, gitOut } from '../../../swarm/git.js';
 import { signToken, ensureSecret } from '../../../swarm/remote/tokens.js';
@@ -41,7 +42,7 @@ export const JOB_SETTINGS = {
   pollMs: 100,
 };
 
-export const remoteBroker = async (t) => {
+export const remoteBroker = async (t, { remoteRefusal } = {}) => {
   const repo = await makeRepo();
   const baseSha = await gitOut(repo, ['rev-parse', 'HEAD']);
   const swarmDir = path.join(repo, '.swarm');
@@ -52,6 +53,7 @@ export const remoteBroker = async (t) => {
   const store = openStore(path.join(swarmDir, 'swarm.db'));
   const results = [];
   const scheduler = createScheduler({
+    workflow: superagent,
     store,
     now: () => clock.t,
     leaseMs: 90_000,
@@ -79,6 +81,7 @@ export const remoteBroker = async (t) => {
     port: 0,
     version: '9.9.9',
     jobSettings: () => JOB_SETTINGS,
+    remoteRefusal,
     log: (m) => logs.push(m),
     now: () => clock.t,
   });

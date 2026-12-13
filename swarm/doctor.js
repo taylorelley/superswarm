@@ -10,8 +10,7 @@ import { readEnrollments, certFileFor } from './remote/node.js';
 import { createRemoteClient } from './remote/client.js';
 import { PROTOCOL, upgradeCommand } from './remote/protocol.js';
 import { homeDir } from './paths.js';
-
-const ROSTER = ['implementer', 'implementer-deep', 'task-reviewer', 're-reviewer', 'code-reviewer'];
+import { loadWorkflow } from './workflows.js';
 
 /** @param {string} v @returns {number[]} */
 const parts = (v) => v.replace(/^v/, '').split('.').map(Number);
@@ -56,10 +55,10 @@ export const enrollmentChecks = async (home) => {
 };
 
 /**
- * @param {{ repoRoot: string | null, settings: any }} o
+ * @param {{ repoRoot: string | null, settings: any, workflow?: import('./pack-api.js').WorkflowPack | null }} o
  * @returns {Promise<{ name: string, ok: boolean, detail: string }[]>}
  */
-export const runDoctor = async ({ repoRoot, settings }) => {
+export const runDoctor = async ({ repoRoot, settings, workflow = null }) => {
   const checks = [];
   /** @param {string} name @param {boolean} ok @param {string} detail */
   const add = (name, ok, detail) => checks.push({ name, ok, detail });
@@ -104,7 +103,8 @@ export const runDoctor = async ({ repoRoot, settings }) => {
       });
       const agents = await runner.listAgents(repoRoot ?? process.cwd());
       const prefix = settings.agents?.prefix ?? '';
-      const missing = ROSTER.map((a) => `${prefix}${a}`).filter((a) => !agents.includes(a));
+      const wanted = workflow?.agents ?? (await loadWorkflow(swarm, repoRoot ?? undefined)).agents;
+      const missing = wanted.map((a) => `${prefix}${a}`).filter((a) => !agents.includes(a));
       add(
         'opencode',
         missing.length === 0,

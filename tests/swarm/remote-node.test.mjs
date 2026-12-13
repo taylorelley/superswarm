@@ -258,3 +258,32 @@ test('a node stops, and says to join again, when the broker certificate is not t
     assert.match(String(done), /certificate[\s\S]*join again/, swap);
   }
 });
+
+test('a node stops instead of retrying when the broker refuses remote nodes for its pack', async (t) => {
+  const b = await remoteBroker(t, {
+    remoteRefusal: () =>
+      'remote nodes cannot run workflow pack "custom": it is configured by module path on the broker',
+  });
+  const home = tmpDir('swarm-node-home');
+  const { enrollment } = await joinBroker({
+    token: b.invite(),
+    home,
+    name: 'n1',
+    maxAgentJobs: 1,
+    maxVerify: 1,
+  });
+  const node = await runRemoteNode({
+    enrollment,
+    home,
+    runnerFactory: createRunner,
+    retryMs: 50,
+  });
+  t.after(() => node.stop());
+  const reason = await Promise.race([
+    node.done,
+    new Promise((r) => setTimeout(() => r('still retrying'), 3000)),
+  ]);
+  await node.stop();
+  assert.match(String(reason), /remote nodes cannot run workflow pack "custom"/);
+  assert.equal(fs.existsSync(path.join(home, 'cache')), false, 'nothing was set up');
+});

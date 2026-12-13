@@ -6,7 +6,7 @@ import { resolveSettings } from '../../core/config.js';
 import { gitOut } from '../../swarm/git.js';
 import { createBroker } from '../../swarm/broker/broker.js';
 import { startHttp } from '../../swarm/broker/http.js';
-import { renderStatus } from '../../swarm/render.js';
+import { renderStatus } from '../../packs/superagent/render.js';
 import { createRunner } from './helpers/fake-runner-module.mjs';
 import { makeRepo, writeFile, commitAll, tmpDir } from './helpers/git-fixture.mjs';
 
@@ -193,6 +193,69 @@ test('a run can be looked up by id, however many runs are newer', async (t) => {
   const { runId } = await broker.startRun({ planPath: 'docs/plan.md' });
   assert.equal(broker.run(runId).id, runId);
   assert.equal(broker.run('latest').id, runId);
+});
+
+test('a pack cannot overwrite the broker-generated run id or branch at start', async (t) => {
+  const repo = await makeRepo();
+  writeFile(repo, 'docs/plan.md', PLAN);
+  await commitAll(repo, 'plan');
+  /** @type {any} */
+  let initRunArg;
+  const workflow = {
+    id: 'fake',
+    version: '1.0.0',
+    engine: 1,
+    artifacts: 'git',
+    agents: [],
+    readPlan: () => ({ title: 'Fake' }),
+    prepareRun: async (/** @type {any} */ { baseSha }) => ({
+      runSha: baseSha,
+      init: { runId: 'evil', marker: 'kept' },
+      summary: { runId: 'evil', branch: 'evil', detail: 'kept too' },
+    }),
+    describeStart: () => 'started',
+    runOptions: () => ({}),
+    initRun: (/** @type {any} */ _store, /** @type {any} */ _at, /** @type {any} */ o) => {
+      initRunArg = o;
+    },
+    claimConflict: () => false,
+    prepareLease: (_store, _at, job) => job.input,
+    applyResult: () => {},
+    onJobFailed: () => {},
+    cancelRun: () => {},
+    afterResume: () => {},
+    describeRun: () => ({ leased: [] }),
+    retry: () => ({}),
+    createIntegrator: () => ({
+      kick: async () => {},
+      idle: async () => {},
+      whenIdle: async (/** @type {any} */ fn) => fn(),
+    }),
+    stack: async () => [],
+    panelSnapshot: () => ({ version: 1 }),
+    runJob: async () => ({}),
+    render: {},
+  };
+  const settings = resolveSettings({
+    projectFile: { swarm: { verify: 'node -e "process.exit(0)"', home: tmpDir('swarm-home') } },
+  });
+  const broker = await createBroker({
+    repoRoot: repo,
+    settings,
+    runnerFactory: createRunner,
+    workflow,
+    tickMs: 50,
+  });
+  t.after(() => broker.stop());
+  const started = await broker.startRun({ planPath: 'docs/plan.md' });
+  assert.match(started.runId, /^plan-[0-9a-f]{6}$/);
+  assert.equal(started.branch, `swarm/${started.runId}`);
+  assert.equal(started.detail, 'kept too', 'other summary fields survive');
+  assert.equal(initRunArg.runId, started.runId, 'initRun sees the broker-generated id');
+  assert.equal(initRunArg.marker, 'kept', 'other init fields survive');
+  assert.equal(broker.run(started.runId).id, started.runId);
+  assert.equal(broker.status().runs[0].id, started.runId);
+  assert.throws(() => broker.run('evil'), /no run evil/);
 });
 
 test('budget amounts must be finite numbers of at least zero', async (t) => {

@@ -8,13 +8,10 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { git } from '../git.js';
-import { jobRef } from '../exchange.js';
-import { scopeGuard, runCheckTwice } from '../gate.js';
-import { runSetup } from '../setup.js';
-import { parsePlan } from '../plan.js';
-import { checkEpicPlan } from '../run-plan.js';
-import { extractBlock, parseDecision } from '../decisions.js';
+import { git, jobRef, scopeGuard, runCheckTwice, runSetup } from '../../swarm/pack-api.js';
+import { parsePlan } from './plan.js';
+import { checkEpicPlan } from './run-plan.js';
+import { extractBlock, parseDecision } from './decisions.js';
 import {
   implementPrompt,
   fixPrompt,
@@ -38,7 +35,7 @@ const WRITE = new Set(['IMPLEMENT', 'FIX', 'FINAL_FIX']);
 /**
  * @typedef {object} JobContext
  * @property {{ run: (req: any) => Promise<any> }} runner
- * @property {ReturnType<typeof import('./workspace.js').createWorkspace>} workspace
+ * @property {import('../../swarm/pack-api.js').Workspace} workspace
  * @property {any} settings the resolved `swarm` settings
  * @property {{ run: <T>(fn: () => Promise<T>) => Promise<T> }} verifySem
  * @property {(agent: string) => string} agentName roster key to the host's agent id

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore } from '../../swarm/store.js';
 import { createScheduler, StaleLeaseError, newRunId } from '../../swarm/scheduler.js';
+import superagent from '../../packs/superagent/index.js';
 
 const BASE = 'a'.repeat(40);
 const task = (n, writeGlobs, deps = []) => ({
@@ -19,6 +20,7 @@ const setup = (tasks, opts = {}) => {
   const results = [];
   const store = openStore(':memory:');
   const scheduler = createScheduler({
+    workflow: superagent,
     store,
     now: () => clock.t,
     leaseMs: 90_000,
@@ -188,6 +190,26 @@ test('pause stops leasing; cancel cancels everything', () => {
   assert.equal(store.get('SELECT status FROM runs').status, 'CANCELLED');
   assert.equal(store.get("SELECT COUNT(*) AS c FROM jobs WHERE status != 'CANCELLED'").c, 0);
   assert.deepEqual(scheduler.heartbeat('local', [{ id: job.id, epoch: job.epoch }]).lost, [job.id]);
+});
+
+test('a pack describeRun cannot overwrite engine-owned run fields', () => {
+  const workflow = {
+    ...superagent,
+    describeRun: () => ({
+      leased: [],
+      status: 'BOGUS',
+      id: 'evil',
+      budget: { usd: 999, tokens: 999 },
+      budget_json: '{}',
+    }),
+  };
+  const { scheduler } = setup([task(1, ['a.js'])], { workflow });
+  const [run] = scheduler.status();
+  assert.equal(run.id, 'r1');
+  assert.equal(run.status, 'EXECUTING');
+  assert.deepEqual(run.budget, { usd: null, tokens: null });
+  assert.equal(run.budget_json, JSON.stringify({ usd: null, tokens: null }));
+  assert.deepEqual(run.leased, []);
 });
 
 test('status lists runs with their tasks and leased jobs', () => {

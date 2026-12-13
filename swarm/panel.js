@@ -1,7 +1,8 @@
 // @ts-check
 /**
  * The Swarm section of the sidebar panel. The broker writes a small summary
- * of its latest run to `.swarm/panel.json` whenever something changes; the
+ * of its latest run to `.swarm/panel.json` whenever something changes (the
+ * workflow pack builds it, as `panelSnapshot`, in format `PANEL_VERSION`); the
  * TUI polls that file, the same bridge superagent's panel uses for its
  * board, so the panel never talks to the broker.
  */
@@ -13,38 +14,6 @@ export const PANEL_VERSION = 1;
 /** A finished run stays on the panel this long. */
 export const FINISHED_VISIBLE_MS = 24 * 3600 * 1000;
 const FINISHED = ['DONE', 'FAILED', 'CANCELLED'];
-
-/**
- * The panel's view of one run from the broker's status.
- * @param {any} run a run from `scheduler.status()`
- * @param {number} at
- */
-export const panelSnapshot = (run, at) => {
-  if (!run) return null;
-  const tasks = run.tasks.filter((/** @type {any} */ t) => t.status !== 'CANCELLED');
-  return {
-    version: PANEL_VERSION,
-    at,
-    id: run.id,
-    status: run.status,
-    reason: run.reason ?? null,
-    merged: tasks.filter((/** @type {any} */ t) => t.status === 'MERGED').length,
-    total: tasks.length,
-    escalated: tasks.filter((/** @type {any} */ t) => t.status === 'ESCALATED').length,
-    running: run.leased.length,
-    spentUsd: run.spent_micros / 1e6,
-    budgetUsd: run.budget?.usd ?? null,
-    spentTokens: run.spent_tokens,
-    budgetTokens: run.budget?.tokens ?? null,
-    rulings: run.rulings?.length ?? 0,
-    epics: run.epics.map((/** @type {any} */ e) => ({
-      slug: e.slug,
-      status: e.status,
-      merged: e.merged ?? 0,
-      total: e.total ?? 0,
-    })),
-  };
-};
 
 /** Write the snapshot if it changed (ignoring `at`); never throws. @param {string} swarmDir @param {any} snapshot */
 export const writePanelSnapshot = (swarmDir, snapshot) => {

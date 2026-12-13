@@ -6,7 +6,7 @@ import {
   leadDecisionProblems,
   architectDecisionProblems,
   isThreePartRuling,
-} from '../../swarm/decisions.js';
+} from '../../packs/superagent/decisions.js';
 
 const reply = (json) =>
   `I looked at it.\n\n<<<SWARM-DECISION\n${JSON.stringify(json)}\nSWARM-DECISION>>>\n`;
