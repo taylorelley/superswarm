@@ -1,8 +1,8 @@
 # Standalone Superswarm: a general swarm engine with superagent as a workflow pack
 
-**Status:** Proposed 2026-12-13. Not yet accepted.
+**Status:** Accepted 2026-12-13, with the decisions in §10.
 
-**Supersedes, if accepted:** decisions 1, 2 and 4 in §16 of
+**Supersedes:** decisions 1, 2 and 4 in §16 of
 `2026-12-09-superswarm-design.md` (fork shape, Claude Code, naming), and the
 proposal in issue #4 ("Merge the swarm backend upstream into superagent as an
 optional execution backend").
@@ -61,9 +61,11 @@ So the swarm is an engine plus one workflow. This spec separates them.
    what goes into them, what they must return, and what happens next.
 3. **The superagent workflow is a pack, optional and fully supported.** It
    contains today's behaviour: epics, contracts, the review and fix loop,
-   lead rulings, the merge queue and stacked PRs. Its agents, prompts and
-   skills come from superagent itself, installed from
-   `taylorelley/superagent`, not from a copy in this repository.
+   lead rulings, the merge queue and stacked PRs. **The pack is maintained
+   in the superagent repository**, alongside the agents, prompts and skills
+   it uses. Superagent is a separate install from `taylorelley/superagent`,
+   and superswarm loads the pack from that install, so the superagent
+   workflow is always the current one. Superswarm keeps no copy.
 4. **Other workflows need no code.** A declarative pack format covers
    fan-out, review, bounded revision and a combining step, with a plain
    file artifact store, so non-coding work (document review, research,
@@ -77,15 +79,19 @@ flowchart TB
       N[Nodes: local and remote, TLS, runners]
       A[Artifact stores: files, git]
       P1[Pack: pipeline<br/>declarative, built in]
-      P2[Pack: superagent<br/>optional]
+      L[Pack loader]
       H[Hosts: OpenCode plugin, Claude Code plugin]
     end
-    SA[(taylorelley/superagent<br/>installed as normal)]
-    P2 -- uses agents, skills, plan format --> SA
+    subgraph SA["taylorelley/superagent (separate install)"]
+      P2[Pack: superagent<br/>optional]
+      R[Agents, skills, plan format]
+    end
+    L -- loads --> P2
+    P2 --- R
     E --- B --- N
     E --- A
     P1 --> E
-    P2 --> E
+    L --> E
     H --> B
 ```
 
@@ -125,7 +131,6 @@ export default {
   id: 'superagent',
   version: '1.0.0',
   engine: '^1',                  // engine API range this pack was built for
-  requires: { superagent: '>=2026.12.1 <2027' },  // checked by doctor and on node join
   artifacts: 'git',              // or 'files'
 
   plan: {
@@ -139,7 +144,7 @@ export default {
       role: 'implementer',       // a role the pack maps to an agent (§4.2)
       deadlineMinutes: 45,
       workspace: 'write',        // none | read | write
-      prompt: (packet) => string,
+      prompt: (packet) => string,       // built on the broker; nodes only run it
       parse: (reply, files) => Result,  // schema-checked; one in-session retry
       gates: ['scope', 'verify'],
     },
@@ -210,38 +215,77 @@ from PR #3 carry over unchanged.
 
 ## 4. The superagent pack
 
-### 4.1 What moves into it
+### 4.1 Where it lives
 
-Everything in the "Yes" rows of §1: `transitions.js`, `run-plan.js`,
-`plan.js`, `broker/integrator.js`, `gate.js`, `node/workspace.js`,
-`node/prompts.js`, and the git parts of `remote/`. These move to
-`packs/superagent/` with their tests. Behaviour does not change; the
-current `tests/swarm` suite must pass against the pack as the acceptance
-check.
+The pack lives in the superagent repository (proposed path `swarm-pack/`,
+exported as `superagent/swarm-pack`) and is released with superagent. It is
+plain JavaScript with no dependencies and imports nothing from superswarm:
+it only implements the interface in §3.2. Superagent works the same whether
+or not superswarm is installed; the pack is dead code until superswarm
+loads it.
 
-### 4.2 How it pulls from superagent
+Phase A builds the pack inside superswarm (`packs/superagent/`) so it can be
+separated from the engine with the current tests in place. Phase B moves it
+to superagent. After that, superswarm has no superagent-specific code.
 
-Superswarm does not copy superagent. The pack uses superagent as it is
-published:
+What goes into the pack: everything in the "Yes" rows of §1 except the git
+mechanics. `transitions.js`, `run-plan.js`, `plan.js`, `gate.js` (scope
+rules) and `node/prompts.js` move into it. The exchange repo, per-epoch
+refs, ref ACL and merge queue are general git machinery, so they stay in
+superswarm as the `git` store (§3.4), which any code-producing pack can
+use. The pack names `artifacts: 'git'` and `integrate: { mode:
+'merge-queue' }` and supplies the verify and setup commands.
 
-| Needs | Comes from | How |
-|---|---|---|
-| Agents: `implementer`, `implementerDeep`, `task-reviewer`, `deepReviewer`, `oracle`, `plan-reviewer` | The superagent plugin, installed on the coordinator and on each worker node in the usual way (`opencode plugin add github:taylorelley/superagent`, or the Claude Code marketplace) | The pack maps its roles to superagent's roster keys. The runner checks the agent exists on that node before taking a job. |
-| Skills: brainstorming, writing-plans, finishing-a-development-branch, using-stacked-prs | The same plugin | The human-facing workflow runs in superagent unchanged. Superswarm only takes over at execution. |
-| Run plan format (the epic layer) | `writing-plans` in superagent (moved upstream, §6) | The pack's `plan.parse` reads the format superagent writes. |
-| Config: model routing per slot | `superagent.json`, read by superagent | Superswarm reads only `superswarm.json`. |
+### 4.2 Always current: how superswarm loads it
 
-Version compatibility is explicit. The pack declares
-`requires.superagent`. `superswarm doctor` checks it on the coordinator, and
-each node reports its superagent version when it joins (as `versions_json`
-already does for superswarm). A node outside the range gets no superagent
-jobs and `doctor` says why.
+Superagent is installed separately, from its repository, in the usual way
+(`opencode plugin add github:taylorelley/superagent`, or `/plugin install
+superagent@superagent` in Claude Code). Superagent's own update checker
+keeps it current. Superswarm never installs, pins or vendors it.
 
-An alternative is to vendor a pinned copy of superagent under
-`~/.superswarm/packs/superagent@<version>`, fetched from a tag. This spec
-recommends the peer install instead: there is one copy, users update it as
-they update superagent, and worker agents need the plugin loaded in their
-host anyway.
+At broker start, and again at the start of each run, the pack loader finds
+the installed superagent and imports its pack:
+
+1. `packs.superagent.path` in `superswarm.json`, if set (an explicit path,
+   also used by tests and development checkouts);
+2. otherwise the host's plugin install locations for OpenCode and Claude
+   Code. The exact paths each host uses must be confirmed during phase B
+   and written into `docs/`.
+
+A run records the pack version it started with (`runs.workflow`, for
+example `superagent@2026.12.5`). The broker builds every job's prompt and
+parses every result, so only the coordinator's copy of the pack matters for
+behaviour.
+
+**Compatibility without pinning.** Instead of a version range on
+superagent, the pack declares the engine API it implements (`engine: '^1'`).
+The loader refuses a pack whose engine major does not match, with a message
+saying which side to update. Superswarm keeps the engine API stable within
+a major version, and superagent's CI runs the pack against the published
+engine interface (§6, change 2), so a normal superagent update cannot
+silently break a run.
+
+**Updates during a run.** A run keeps the pack version it started with
+until it reaches a safe point (no job leased for that run), then moves to
+the newer one and records the change in the event log. If the new version
+cannot read the run's state, the run pauses with a message instead of
+guessing.
+
+**Nodes.** Worker nodes need superagent installed too, because the workers
+are superagent's agents, but they do not run pack code. Each node reports
+its superagent version and the agents it offers when it joins. The broker
+leases a superagent job only to a node that has the job's agent. A node on
+an older superagent gets a `doctor` warning, not a refusal, unless an agent
+the pack needs is missing.
+
+| Needs | Comes from |
+|---|---|
+| The pack: plan reader, job kinds, prompts, transitions, scope rules | superagent, `superagent/swarm-pack` |
+| Agents: `implementer`, `implementerDeep`, `task-reviewer`, `deepReviewer`, `oracle`, `plan-reviewer` | superagent's roster, on each node's host |
+| Skills: brainstorming, writing-plans, finishing-a-development-branch, using-stacked-prs | superagent; the human-facing workflow runs there unchanged |
+| Run plan format (the epic layer) | superagent's `writing-plans` |
+| Model routing per slot | `superagent.json`, read by superagent |
+| Exchange repo, merge queue, leases, budgets, nodes | superswarm |
 
 ### 4.3 How superagent hands work to the swarm
 
@@ -250,19 +294,18 @@ user may have, if it detects the tool at runtime and works fully without it
 (as `using-stacked-prs` does with `gh-stack`). The handoff uses that rule:
 
 - superagent's execution step (the `swarm-execution` choice now in
-  superswarm) checks for a `superswarm` CLI with the superagent pack;
+  superswarm) checks for a `superswarm` CLI;
 - if present and the plan is large, has epics, or has remote nodes, it
   offers the swarm and explains the choice in one line;
 - otherwise it runs waves (SDD) as today.
 
 So superagent never depends on superswarm, and superswarm depends on
-superagent only when the superagent pack is used.
+superagent only when a superagent run is started.
 
 ## 5. The `pipeline` pack: workflows without code
 
-A built-in pack, `pipeline`, reads a workflow file. Markdown with fields is
-proposed, to match the plan files both projects already use; JSON is the
-alternative (open question 3).
+A built-in pack, `pipeline`, reads a workflow file written in Markdown with
+fields, to match the plan files both projects already use (decision 3).
 
 ```markdown
 # Workflow: Policy gap review
@@ -301,24 +344,22 @@ OpenCode or Claude Code nodes.
 Packs needing logic a file cannot express (for example, an adjudicator that
 splits items) are written in JavaScript against §3.2.
 
-## 6. Upstream changes to superagent
+## 6. Changes to superagent
 
-Small, and each stands alone:
+Each stands alone, and none needs superswarm to be installed:
 
 1. **Run plans in `writing-plans`.** Move superswarm's epic-layer change to
    `skills/writing-plans/SKILL.md` (79 changed lines) upstream, so both wave
    execution and the swarm read the same plan. A flat plan stays valid.
-2. **A documented swarm contract.** Document the roster keys the pack uses
-   and the report status lines (`**Status:** DONE` and the rest) as a
-   stable interface, and test them, so a superagent change that would break
-   the pack fails in superagent's CI.
+2. **The swarm pack** (§4.1) at `swarm-pack/`, exported as
+   `superagent/swarm-pack`, with its tests. Superswarm publishes the engine
+   interface as a small, dependency-free typings and conformance module
+   that superagent's CI fetches from a superswarm release tag and runs the
+   pack against, so a superagent change that breaks the pack fails there.
 3. **Runtime detection in the execution step** (§4.3). Offer the swarm when
    `superswarm` is on `PATH`; work fully without it.
-4. Optional, later: export the run-plan parser from superagent
-   (`superagent/run-plan`), so the pack imports it rather than keeping its
-   own copy. Only if superagent wants to own that code.
-
-None of these needs superswarm to be installed.
+4. **A stable roster and report contract.** Document the roster keys and
+   report status lines (`**Status:** DONE` and the rest) the pack relies on.
 
 ## 7. Naming and layout
 
@@ -335,8 +376,8 @@ superswarm/
 ├── swarm/           engine: store, schema, scheduler, broker, node, remote, runners
 ├── stores/          files.js  git.js (exchange repo, ref ACL, merge queue)
 ├── packs/
-│   ├── pipeline/    declarative pack, parser, examples
-│   └── superagent/  today's workflow, as a pack
+│   ├── loader.js    finds and checks packs, including superagent's
+│   └── pipeline/    declarative pack, parser, examples
 ├── hosts/
 │   ├── opencode/
 │   └── claude-code/
@@ -357,8 +398,8 @@ roster leave this repository. `AGENTS.md` drops the upstream-sync rules.
   and kind `CHECK` lists, adds `runs.workflow` and the `phase` columns, and
   maps each old status to an engine status plus a superagent phase. Existing
   runs get `workflow = superagent@1`.
-- Users install superagent from its repository as well, if they had relied
-  on the fork's copy. `doctor` says so.
+- Users install superagent separately from its repository, since the fork's
+  copy is gone. `doctor` says so, with the install command for their host.
 - A run that is executing during the upgrade resumes on the new version;
   the restart guarantee applies as for any broker restart. Recommend
   finishing or pausing runs first anyway.
@@ -367,27 +408,22 @@ roster leave this repository. `AGENTS.md` drops the upstream-sync rules.
 
 | Phase | Work | Exit check |
 |---|---|---|
-| A. Separate in place | Define the pack interface. Move the superagent workflow into `packs/superagent/` behind it. Move the glob helpers into `swarm/`. No renames yet. | `tests/swarm` passes unchanged. `swarm/` imports nothing from `core/` or `.opencode/`. |
-| B. Stand alone | Rename to §7. Remove the inherited tree. Add the superagent peer check and node capability routing. Add `superswarm migrate`. Upstream change 1. | Superswarm and superagent install side by side in OpenCode. A superagent run plan runs on the swarm with the same behaviour as today. Migration tested on a phase 3 database. |
+| A. Separate in place | Define the pack interface. Move the superagent workflow into `packs/superagent/` behind it, with the git mechanics split out as the `git` store. Move prompt building and result parsing to the broker. Move the glob helpers into `swarm/`. No renames yet. | `tests/swarm` passes unchanged. `swarm/` imports nothing from `core/`, `.opencode/` or `packs/superagent/`. |
+| B. Stand alone | Move the pack to superagent (changes 1, 2 and 4 in §6). Add the pack loader and engine conformance module. Rename to §7. Remove the inherited tree. Add node agent routing. Add `superswarm migrate`. | Superswarm and superagent install side by side in OpenCode. A superagent run plan runs on the swarm, loading the pack from the installed superagent, with the same behaviour as today. Updating superagent mid-run switches at a safe point. Migration tested on a phase 3 database. |
 | C. General workflows | `files` store and its fenced endpoints. `pipeline` pack and its format. Two worked examples, one non-coding. | A `pipeline` run with remote nodes, a restart mid-run, a review loop that hits its round limit, and a budget stop. |
-| D. Claude Code | `claude` runner. Claude Code host plugin with an MCP server to the broker. Upstream changes 2 and 3. | The superagent pack runs with Claude Code as coordinator and as worker, and the `pipeline` example does too. |
+| D. Claude Code | `claude` runner. Claude Code host plugin with an MCP server to the broker. Change 3 in §6. | The superagent pack runs with Claude Code as coordinator and as worker, and the `pipeline` example does too. |
 
-Phase A is the low-risk part and can start now. Phases B to D each need
-the decisions in §10.
+Phase A is the low-risk part and comes first.
 
-## 10. Open questions
+## 10. Decisions (owner, 2026-12-13)
 
-1. **Where the superagent pack lives long term.** Recommended: in
-   superswarm, using superagent as a peer (§4.2). Alternative: superagent
-   exports it and superswarm loads it. That puts the workflow with its
-   owner but makes superagent carry engine-facing code.
-2. **Peer install or vendored copy of superagent** (§4.2). Recommended:
-   peer install.
-3. **Workflow file format for `pipeline`.** Recommended: Markdown with
-   fields, as above. Alternative: JSON with a schema.
-4. **Issue #4.** Close it in favour of this spec, or rewrite it to cover
-   only the upstream changes in §6.
-5. **Package and CLI names stay `superswarm`?** Assumed yes.
+| # | Question | Decision |
+|---|---|---|
+| 1 | Where the superagent pack lives | **In the superagent repository**, pulled from there so it is always current (§4.1, §4.2). Superswarm keeps no copy after phase B. |
+| 2 | How superswarm gets superagent | **Separate install** from `taylorelley/superagent`, updated by superagent's own update checker. No pinning or vendoring. |
+| 3 | `pipeline` workflow format | **Markdown** with fields (§5). |
+| 4 | Issue #4 | **Closed** in favour of this spec. |
+| 5 | Package and CLI names | `superswarm` (assumed; unchanged). |
 
 ## 11. Risks
 
@@ -395,9 +431,17 @@ the decisions in §10.
   details (fork SHAs, merge results). If the action set in §3.2 cannot
   express them cleanly, phase A shows it before anything is renamed, which
   is why phase A comes first.
-- **Version drift with superagent.** A roster or report-format change
-  upstream could break the pack. The `requires` range, the node check, and
-  upstream change 2 (a tested contract) cover this.
+- **Version drift with superagent.** Superagent is always current, so a
+  change there reaches users without a superswarm release. The pack lives
+  with the code it depends on, superagent's CI runs it against the engine
+  conformance module, the loader checks the engine major, and a run switches
+  pack versions only at a safe point.
+- **Engine API changes.** A breaking engine change now needs a coordinated
+  superagent release. Keep the action set in §3.2 small and additive, and
+  bump the engine major only with a matching superagent pack ready.
+- **Install locations.** The loader depends on where each host installs
+  plugins, which superswarm does not control. `packs.superagent.path` is the
+  fallback, and `doctor` reports where it looked.
 - **Generic means more ways to misuse it.** A `pipeline` run can fan out
   over any input. Budgets and provider caps stay mandatory defaults, and
   the `files` store's size caps apply per job.
