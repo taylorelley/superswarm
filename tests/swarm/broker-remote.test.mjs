@@ -154,7 +154,7 @@ test('remote nodes are refused for a configured pack even when it was injected',
   assert.equal(broker.remote(), null);
 });
 
-test('a bundled pack broker still serves remote nodes and names its workflow at register', async (t) => {
+test('a default-pack broker still serves remote nodes and names its workflow at register', async (t) => {
   const repo = await makeRepo();
   const broker = await brokerFor(repo);
   t.after(() => broker.stop());

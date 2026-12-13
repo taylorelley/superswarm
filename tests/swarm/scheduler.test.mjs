@@ -203,13 +203,26 @@ test('a pack describeRun cannot overwrite engine-owned run fields', () => {
       budget_json: '{}',
     }),
   };
-  const { scheduler } = setup([task(1, ['a.js'])], { workflow });
+  const { scheduler, store } = setup([task(1, ['a.js'])], { workflow });
   const [run] = scheduler.status();
   assert.equal(run.id, 'r1');
   assert.equal(run.status, 'EXECUTING');
   assert.deepEqual(run.budget, { usd: null, tokens: null });
   assert.equal(run.budget_json, JSON.stringify({ usd: null, tokens: null }));
   assert.deepEqual(run.leased, []);
+  // createRun's pack identity is the loaded pack's, never the caller's:
+  // extra fields land in initRun's `...rest`, the INSERT writes its own.
+  scheduler.createRun({
+    runId: 'r2',
+    planPath: 'docs/plan.md',
+    plan: { title: 'Plan', tasks: [task(1, ['a.js'])] },
+    baseSha: BASE,
+    workflow: 'evil',
+    workflow_version: '0',
+  });
+  const stored = store.get('SELECT workflow, workflow_version FROM runs WHERE id = ?', 'r2');
+  assert.equal(stored.workflow, 'superagent');
+  assert.equal(stored.workflow_version, superagent.version);
 });
 
 test('status lists runs with their tasks and leased jobs', () => {

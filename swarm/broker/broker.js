@@ -182,14 +182,18 @@ export const createBroker = async ({
    * Why remote nodes must be refused, or null when they may join. A pack
    * configured by module path (`swarm.packs.<id>`) exists only on this
    * machine, and the broker sends a node only the pack's id: the node
-   * would run a different (bundled) pack that happens to share the id, or
-   * fail outright. Fail closed instead. The check is on the configured
-   * string, so it holds even when the pack was injected programmatically.
+   * would run a different pack it finds by id alone (whose version may
+   * even match while its code does not), or fail outright. Fail closed
+   * instead. The check is on the configured string — the same test
+   * `findPack` makes first — so it holds even when the pack was injected
+   * programmatically. A pack found by id in the usual places needs no
+   * refusal: the node reports its version at register and leases only
+   * to a node running the same one (scheduler `runsSamePack`).
    * @returns {string | null}
    */
   const remoteRefusal = () =>
     typeof swarm.packs?.[workflow.id] === 'string'
-      ? `remote nodes cannot run workflow pack "${workflow.id}": it is configured by module path in swarm.packs.${workflow.id} on the broker, which a remote node cannot load. Use a bundled pack for remote nodes, or remove swarm.packs.${workflow.id}.`
+      ? `remote nodes cannot run workflow pack "${workflow.id}": it is configured by module path in swarm.packs.${workflow.id} on the broker, which a remote node cannot load. Remove swarm.packs.${workflow.id} so the pack is found by id on both machines, and ensure nodes run the same pack version.`
       : null;
 
   /** Refuse to listen for remote nodes (403) when `remoteRefusal` says why. */

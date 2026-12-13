@@ -28,6 +28,7 @@ export const ENGINE_API = 1;
  * @property {number} engine the engine API major version the pack was built for
  * @property {'git' | 'files'} artifacts
  * @property {string[]} agents agents a node must offer for this pack's jobs
+ * @property {Record<string, any>} [defaults] settings this pack reads, under superswarm.json (`withPackDefaults`)
  * @property {(abs: string, o: { insideRepo: (p: string) => string }) => any} readPlan
  * @property {(o: { exchange: string, runId: string, baseSha: string, plan: any }) => Promise<{ runSha: string, init: object, summary: Record<string, unknown> }>} prepareRun
  * @property {(summary: any) => string} describeStart

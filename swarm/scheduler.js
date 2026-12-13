@@ -594,7 +594,7 @@ export const createScheduler = ({
         // The workflow's view (e.g. tasks and epics) first, so it cannot
         // overwrite the engine-owned run columns; the budget is parsed from
         // the stored row, and rulings, leased and events stay explicit last.
-        // (The bundled pack's detail keys — tasks, epics, leased — do not
+        // (The superagent pack's detail keys — tasks, epics, leased — do not
         // collide with the run columns.)
         const { leased, ...detail } = workflow.describeRun(store, run);
         return {

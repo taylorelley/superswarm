@@ -210,7 +210,7 @@ test('a pack cannot overwrite the broker-generated run id or branch at start', a
     readPlan: () => ({ title: 'Fake' }),
     prepareRun: async (/** @type {any} */ { baseSha }) => ({
       runSha: baseSha,
-      init: { runId: 'evil', marker: 'kept' },
+      init: { runId: 'evil', marker: 'kept', workflow: 'evil', workflow_version: '0' },
       summary: { runId: 'evil', branch: 'evil', detail: 'kept too' },
     }),
     describeStart: () => 'started',
@@ -237,7 +237,7 @@ test('a pack cannot overwrite the broker-generated run id or branch at start', a
     render: {},
   };
   const settings = resolveSettings({
-    projectFile: { swarm: { verify: 'node -e "process.exit(0)"', home: tmpDir('swarm-home') } },
+    project: { verify: 'node -e "process.exit(0)"', home: tmpDir('swarm-home') },
   });
   const broker = await createBroker({
     repoRoot: repo,
