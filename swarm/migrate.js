@@ -14,7 +14,7 @@ import path from 'node:path';
 import { git } from './git.js';
 import { alive } from './broker/process.js';
 import { STATE_DIR, LEGACY_STATE_DIR } from './paths.js';
-import { CONFIG_FILE, readJsonc, userConfigDir } from './config.js';
+import { CONFIG_FILE, readJsonc, userConfigDir, legacyPresetOff } from './config.js';
 
 /** A legacy broker still running in `dir`, by its lock file's pid, or null. @param {string} dir */
 const legacyBrokerPid = (dir) => {
@@ -33,26 +33,31 @@ const legacyBrokerPid = (dir) => {
 /**
  * Write superswarm.json in `dir` from the swarm section of `legacyFile`,
  * unless `dir` already has one or the old file has nothing to copy.
+ * A superagent preset that turned the swarm off (`presetOff`) is carried
+ * over as `enabled: false` unless the section sets `enabled` itself.
  * @param {string} dir @param {string} legacyFile @param {string[]} done @param {(m: string) => void} warn
+ * @param {string | null} [presetOff]
  */
-const copyConfig = (dir, legacyFile, done, warn) => {
+const copyConfig = (dir, legacyFile, done, warn, presetOff = null) => {
   if (
     fs.existsSync(path.join(dir, CONFIG_FILE)) ||
     fs.existsSync(path.join(dir, `${CONFIG_FILE}c`))
   )
     return;
   const old = readJsonc(legacyFile, warn);
-  if (!old) return;
-  const swarm = old.value.swarm;
+  if (!old && !presetOff) return;
+  const swarm = old?.value.swarm;
   const values = swarm && typeof swarm === 'object' && !Array.isArray(swarm) ? { ...swarm } : {};
-  if (typeof old.value.agents?.prefix === 'string' && old.value.agents.prefix)
+  if (typeof old?.value.agents?.prefix === 'string' && old.value.agents.prefix)
     values.agentPrefix = old.value.agents.prefix;
+  if (presetOff && !('enabled' in values)) values.enabled = false;
   if (!Object.keys(values).length) return;
   fs.mkdirSync(dir, { recursive: true });
   const target = path.join(dir, CONFIG_FILE);
   fs.writeFileSync(target, `${JSON.stringify(values, null, 2)}\n`);
+  const from = old ? old.path : `superagent's preset "${presetOff}"`;
   done.push(
-    `copied the swarm settings in ${old.path} to ${target} (${old.path} is unchanged; its swarm section is no longer read)`,
+    `copied the swarm settings in ${from} to ${target} (${old ? `${old.path} is unchanged; its swarm section is no longer read` : 'the swarm stays off'})`,
   );
 };
 
@@ -92,11 +97,23 @@ export const migrate = async ({
         done.push(`moved ${from} to ${to}`);
       }
     }
-    copyConfig(repoRoot, path.join(repoRoot, '.opencode', 'superagent.json'), done, warn);
+    copyConfig(
+      repoRoot,
+      path.join(repoRoot, '.opencode', 'superagent.json'),
+      done,
+      warn,
+      legacyPresetOff({ repoRoot, env, warn }),
+    );
   }
   if (user) {
     const legacyDir = env.OPENCODE_CONFIG_DIR || path.join(os.homedir(), '.config', 'opencode');
-    copyConfig(userConfigDir(env), path.join(legacyDir, 'superagent.json'), done, warn);
+    copyConfig(
+      userConfigDir(env),
+      path.join(legacyDir, 'superagent.json'),
+      done,
+      warn,
+      legacyPresetOff({ env, warn }),
+    );
   }
   return done;
 };

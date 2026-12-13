@@ -32,6 +32,22 @@ jobs:
       - name: Release version tests
         run: bash tests/release/test-next-version.sh
 
+  swarm-minimum-node:
+    name: Swarm tests on Node 22.13 (the minimum)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The oldest Node superswarm supports: TLS and node:sqlite behave
+      # differently there (a certificate pin check once passed only on
+      # newer Node).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.13"
+
+      - name: Swarm tests
+        run: bash tests/swarm/run-tests.sh
+
   lint:
     name: Code quality (shellcheck, JS syntax)
     runs-on: ubuntu-latest

@@ -168,6 +168,35 @@ const level = (dir, legacyFile, warn) => {
 };
 
 /**
+ * The superagent preset that turned the swarm off before superswarm stood
+ * alone, if one still applies: superswarm's old `solo` preset, or a custom
+ * preset in superagent.json whose `swarm.enabled` is false. The preset name
+ * came from `SUPERAGENT_PRESET`, then `/preset --persist`'s state file, then
+ * the project's and the user's superagent.json. Null when none applies.
+ * @param {{ repoRoot?: string | null, env?: Record<string, string | undefined>, warn?: (msg: string) => void }} o
+ */
+export const legacyPresetOff = ({ repoRoot = null, env = process.env, warn = () => {} } = {}) => {
+  const dir = legacyUserDir(env);
+  const user = readJsonc(path.join(dir, 'superagent.json'), warn)?.value ?? {};
+  const project = repoRoot
+    ? (readJsonc(path.join(repoRoot, '.opencode', 'superagent.json'), warn)?.value ?? {})
+    : {};
+  const state = readJsonc(path.join(dir, 'superagent.state.json'), warn)?.value ?? {};
+  const name = [env.SUPERAGENT_PRESET, state.preset, project.preset, user.preset].find(
+    (n) => typeof n === 'string' && n,
+  );
+  if (!name) return null;
+  const custom = {
+    ...(isObject(user.presets) ? user.presets : {}),
+    ...(isObject(project.presets) ? project.presets : {}),
+  }[name];
+  const enabled = isObject(custom) && isObject(custom.swarm) ? custom.swarm.enabled : undefined;
+  if (enabled === false) return name;
+  if (enabled === undefined && name === 'solo') return name;
+  return null;
+};
+
+/**
  * Resolve settings from already-read layers (pure; used by tests).
  * @param {{ user?: Record<string, any> | null, project?: Record<string, any> | null, env?: Record<string, string | undefined>, warn?: (msg: string) => void }} o
  */
@@ -234,9 +263,19 @@ export const loadSettings = ({
     env,
     warn,
   });
+  const legacy = [user?.legacy, project?.legacy].filter(Boolean);
+  // With no superswarm.json yet, a superagent preset that turned the swarm
+  // off still does, unless superagent.json set `swarm.enabled` itself.
+  const own = [user, project].some((l) => l && !l.legacy);
+  const explicit = [user, project].some((l) => l && 'enabled' in l.values);
+  const preset = !own && !explicit ? legacyPresetOff({ repoRoot, env, warn }) : null;
+  if (preset) {
+    settings.swarm.enabled = false;
+    legacy.push(`preset "${preset}"`);
+  }
   return {
     ...settings,
     sources: [user?.source, project?.source].filter(Boolean),
-    legacy: [user?.legacy, project?.legacy].filter(Boolean),
+    legacy,
   };
 };

@@ -112,6 +112,42 @@ test('with no superswarm.json, the swarm section of superagent.json is read and 
   assert.deepEqual(after.legacy, []);
 });
 
+test('a superagent preset that turned the swarm off still does, until superswarm.json says', async () => {
+  const repo = tmpDir('cfg-preset');
+  const ocDir = tmpDir('cfg-oc');
+  const env = { SUPERSWARM_CONFIG_DIR: tmpDir('cfg-u'), OPENCODE_CONFIG_DIR: ocDir };
+  // persisted with /preset --persist, and nothing else configured
+  fs.writeFileSync(path.join(ocDir, 'superagent.state.json'), '{ "preset": "solo" }');
+  let s = loadSettings({ repoRoot: repo, env, warn: noWarn });
+  assert.equal(s.swarm.enabled, false);
+  assert.deepEqual(s.legacy, ['preset "solo"']);
+  // the environment beats the state file
+  s = loadSettings({ repoRoot: repo, env: { ...env, SUPERAGENT_PRESET: 'team' }, warn: noWarn });
+  assert.equal(s.swarm.enabled, true);
+  // an explicit swarm.enabled in superagent.json beats the preset
+  fs.mkdirSync(path.join(repo, '.opencode'));
+  fs.writeFileSync(
+    path.join(repo, '.opencode', 'superagent.json'),
+    '{ "swarm": { "enabled": true } }',
+  );
+  assert.equal(loadSettings({ repoRoot: repo, env, warn: noWarn }).swarm.enabled, true);
+  // a custom preset in superagent.json can turn it off too
+  fs.rmSync(path.join(ocDir, 'superagent.state.json'));
+  fs.writeFileSync(
+    path.join(repo, '.opencode', 'superagent.json'),
+    '{ "preset": "quiet", "presets": { "quiet": { "swarm": { "enabled": false } } } }',
+  );
+  assert.equal(loadSettings({ repoRoot: repo, env, warn: noWarn }).swarm.enabled, false);
+  // migrate carries it over, and superswarm.json then decides
+  const done = await migrate({ repoRoot: repo, env, warn: noWarn });
+  assert.equal(done.length, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo, 'superswarm.json'), 'utf8')), {
+    enabled: false,
+  });
+  fs.writeFileSync(path.join(repo, 'superswarm.json'), '{}');
+  assert.equal(loadSettings({ repoRoot: repo, env, warn: noWarn }).swarm.enabled, true);
+});
+
 test('migrate moves .swarm/ and copies the settings, once', async () => {
   const repo = await makeRepo();
   fs.mkdirSync(path.join(repo, '.swarm'));
