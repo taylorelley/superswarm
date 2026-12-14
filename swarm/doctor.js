@@ -123,10 +123,22 @@ export const runDoctor = async ({ repoRoot, settings, workflow = null }) => {
         url: swarm.opencode.url,
         headers: swarm.opencode.headers,
       });
-      const agents = await runner.listAgents(repoRoot ?? process.cwd());
+      const directory = repoRoot ?? process.cwd();
       const prefix = settings.agents?.prefix ?? '';
       const wanted = pack?.agents ?? [];
-      const missing = wanted.map((a) => `${prefix}${a}`).filter((a) => !agents.includes(a));
+      /** @param {string[]} listed */
+      const stillMissing = (listed) =>
+        wanted.map((a) => `${prefix}${a}`).filter((a) => !listed.includes(a));
+      let missing = stillMissing(await runner.listAgents(directory));
+      // A fresh directory lazily initializes its agents server-side, so a
+      // first listing can transiently miss agents that are really there.
+      // Re-check a bounded number of times (3 listings total) before
+      // reporting missing; bounded so doctor stays fast when an agent
+      // truly is absent.
+      for (let attempt = 1; missing.length > 0 && attempt < 3; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        missing = stillMissing(await runner.listAgents(directory));
+      }
       add(
         'opencode',
         missing.length === 0,
