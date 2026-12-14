@@ -1,6 +1,6 @@
 {
   "name": "superswarm",
-  "version": "2026.12.6",
+  "version": "2026.12.7",
   "description": "A durable, distributed swarm that runs agent workflows (such as superagent plans) on OpenCode",
   "type": "module",
   "repository": {
