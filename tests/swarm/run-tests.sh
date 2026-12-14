@@ -16,9 +16,7 @@ fi
 # The superagent workflow pack lives in superagent (swarm-pack/), a separate
 # install. The tests load it from .deps/superagent: a link to SUPERAGENT_DIR
 # when that is set (superagent's own CI does this), else a clone of
-# SUPERAGENT_REF.
-# TODO: default SUPERAGENT_REF to main once superagent's swarm-pack/ is
-# merged there.
+# SUPERAGENT_REF (default: main).
 deps=.deps/superagent
 mkdir -p .deps
 if [ -n "${SUPERAGENT_DIR:-}" ]; then
@@ -30,7 +28,7 @@ if [ -n "${SUPERAGENT_DIR:-}" ]; then
   ln -s "$(cd "$SUPERAGENT_DIR" && pwd)" "$deps"
 elif [ ! -f "$deps/swarm-pack/index.js" ] || [ -n "${SUPERAGENT_REF:-}" ]; then
   rm -rf "$deps"
-  git clone --quiet --depth 1 --branch "${SUPERAGENT_REF:-claude/funny-franklin-l8j7j6}" \
+  git clone --quiet --depth 1 --branch "${SUPERAGENT_REF:-main}" \
     "${SUPERAGENT_REPO:-https://github.com/taylorelley/superagent.git}" "$deps"
 fi
 echo "superagent pack: $(cd "$deps" && pwd -P)/swarm-pack" >&2
